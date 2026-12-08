@@ -53,7 +53,8 @@ pub enum Codec {
 impl Codec {
     /// Height of one "row" of the encoder's slice and gradual-refresh parameters, in picture lines: the 16-line
     /// macroblock of H.264, the 64-line coding tree unit of H.265. Slice split is measured to count H.265 rows
-    /// that way (8 rows made 4 slices of a 1944-line picture [V]); gradual refresh is assumed to.
+    /// that way (8 rows made 4 slices of a 1944-line picture [V]), and so does gradual refresh (2 rows over 30
+    /// frames recovered the whole picture [V]).
     pub const fn row_px(self) -> u32 {
         match self {
             Self::H264 => 16,

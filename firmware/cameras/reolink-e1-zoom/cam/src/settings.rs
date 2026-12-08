@@ -409,7 +409,7 @@ const BASE: &[Setting] = &[
         MAIN_CODECS,
         1,
     ),
-    switch("main_gdr", "Main gradual refresh", Group::MainStream, true),
+    switch("main_gdr", "Main gradual refresh", Group::MainStream, false),
     switch(
         "main_slice_split",
         "Main slice split",

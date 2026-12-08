@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::annexb::{Codec, nal_slices, nal_types_of};
 
@@ -25,6 +25,9 @@ pub struct Frame {
 /// Shared by both production streams, counting queued and currently transmitted allocations once.
 pub const RETAINED_BYTES: usize = 8 * 1024 * 1024;
 const PARAM_BYTES: usize = 4096;
+/// Key frames asked for on behalf of viewers that fell behind are at least this far apart, so that one viewer on a
+/// bad link cannot keep restarting the encoder for everyone.
+const LAG_KEY_GAP: Duration = Duration::from_secs(4);
 /// Admission limits are per hub, never workspace-wide Cargo features.
 #[derive(Clone, Copy, Debug)]
 pub struct VideoLimits {
@@ -84,6 +87,8 @@ struct Inner {
     /// `[VPS, SPS, PPS]`, as the stream's codec has them (H.264 has no VPS).
     params: [Option<Vec<u8>>; 3],
     subs: Vec<Sub>,
+    /// When a key frame was last asked for because a viewer fell behind.
+    lag_asked: Option<Instant>,
 }
 
 impl Inner {
@@ -257,6 +262,7 @@ impl Hub {
                 bytes,
             },
         });
+        let mut fell_behind = false;
         g.subs.retain_mut(|s| {
             if s.viewer.strong_count() == 0 {
                 return false;
@@ -270,12 +276,22 @@ impl Hub {
                     true
                 }
                 Err(TrySendError::Full(_)) => {
+                    fell_behind |= !s.need_key;
                     s.need_key = true;
                     true
                 }
                 Err(TrySendError::Disconnected(_)) => false,
             }
         });
+        // The skipped viewer resumes at a key frame. A stream with gradual decoder refresh has one only every few
+        // seconds, so ask for one as a new viewer does.
+        if fell_behind
+            && let Some(flag) = self.key_wanted.get()
+            && g.lag_asked.is_none_or(|at| at.elapsed() >= LAG_KEY_GAP)
+        {
+            g.lag_asked = Some(Instant::now());
+            flag.store(true, Ordering::Release);
+        }
     }
 
     /// The stream's parameter sets, once the first key frame went through.
@@ -564,6 +580,27 @@ mod tests {
         // and back
         hub.publish(true, 3, [SPS, PPS, &[0, 0, 0, 1, 0x65, 1][..]].concat());
         assert_eq!(hub.params().unwrap().codec, Codec::H264);
+    }
+
+    #[test]
+    fn a_viewer_that_falls_behind_asks_for_a_key_frame_but_not_in_a_row() {
+        let hub = Hub::new();
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        hub.on_subscribe_wants_key(Arc::clone(&flag));
+        let v = hub.subscribe();
+        assert!(flag.swap(false, Ordering::AcqRel), "the join itself");
+        for n in 0..QUEUE as u64 {
+            hub.publish(n == 0, n, idr());
+        }
+        assert!(!flag.load(Ordering::Acquire), "nothing skipped yet");
+        hub.publish(false, 100, vec![0, 0, 0, 1, 0x41, 1]);
+        assert!(flag.swap(false, Ordering::AcqRel), "the queue was full");
+        // It resumes at a key frame, falls behind again at once, and does not ask again so soon.
+        while v.try_next().unwrap().is_some() {}
+        for n in 0..=QUEUE as u64 {
+            hub.publish(n == 0, 200 + n, idr());
+        }
+        assert!(!flag.load(Ordering::Acquire));
     }
 
     #[test]

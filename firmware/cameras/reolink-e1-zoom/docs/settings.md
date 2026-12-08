@@ -45,7 +45,7 @@ this table identical to the code).
 | `main_resolution` | Main resolution | Main stream | select | 2592x1944, 1920x1440, 1280x960 | 2592x1944 | main path restart (≤ 2 s) |
 | `main_fps` | Main frame rate | Main stream | number | 5…30 fps | 30 | main path restart (≤ 2 s) |
 | `main_codec` | Main codec | Main stream | select | H.264, H.265 | H.265 | main path restart (≤ 2 s) |
-| `main_gdr` | Main gradual refresh | Main stream | switch | ON/OFF | ON | main path restart (≤ 2 s) |
+| `main_gdr` | Main gradual refresh | Main stream | switch | ON/OFF | OFF | main path restart (≤ 2 s) |
 | `main_slice_split` | Main slice split | Main stream | switch | ON/OFF | ON | main path restart (≤ 2 s) |
 | `isp_3dnr` | 3D noise reduction | Picture | switch | ON/OFF | ON | after reboot |
 | `isp_brightness` | Brightness | Picture | number | 0…200 | stock `0_isp.cfg` `brightness` (else 100) | live, with readback |
@@ -81,8 +81,7 @@ lets 3D noise reduction run. Only the main stream has the choice: the sub stream
   two over MQTT (or delete the lines) to move to the new first-run values.
 - **Slice and refresh rows:** H.265 counts rows in coding tree units of 64 lines against H.264's 16-line macroblock
   rows. The daemon converts, so slices are the same height either way (8 H.264 rows are 2 H.265 rows) and gradual
-  refresh covers the picture in the same time. The row unit of gradual refresh is assumed to follow slice split's;
-  only slice split was measured [V].
+  refresh covers the picture in the same time. Both units are measured on the camera [V].
 - **Changing the codec disconnects the main stream's viewers.** Their session description (the codec and its
   parameter sets) no longer fits, so the RTSP server ends their video and they reconnect to get the new one [V].
   The sub stream, audio and the other paths are not touched.
@@ -114,7 +113,7 @@ reduction.
 
 ## Gradual refresh (`main_gdr`)
 
-On by default ([why](#what-a-phone-decodes)); live (the main encoder restarts, 4 to 15 ms). With it on, the main stream no longer sends a full key
+Off by default; live (the main encoder restarts, 4 to 15 ms). With it on, the main stream no longer sends a full key
 frame every second. The encoder's gradual decoder refresh instead re-codes a band of rows of every frame without
 reference to earlier frames, so the whole picture is refreshed once a second (9 rows a frame at 2592x1944 and 15 fps)
 and a viewer that lost a packet is clean again within a second, as before. A full key frame still comes every
@@ -130,9 +129,19 @@ Measured on a camera at 2592x1944, 15 fps, 4096 kbit/s with 3D noise reduction [
 - viewers joining with a 2 s timeout got video at once; a viewer already watching lost at most one frame (0.13 s
   gap) to each join; no decoder errors over TCP or UDP, no lost UDP packets in 35 s either way.
 
-Turn it off for a recorder that cuts files at key frames (Frigate segments, go2rtc HLS): with it on they get one
-every 8 s instead of every second. Turn it off too when many viewers join and leave often, since each join costs the
-viewers already watching up to one frame.
+**Why it is off by default.** The encoder's refresh itself works: starting a decoder in the middle of a capture,
+every band of the picture was correct within 31 frames at 30 fps, H.265 and H.264, and never without it [V]. What
+surrounds it costs more than it saves on a home network:
+
+- every viewer that joins restarts the encoder for a key frame, and everyone already watching loses a frame
+  (measured: one 80 ms hole per join);
+- a viewer that falls behind resumes at a key frame. The RTSP hub asks for one (at most every 4 s), which is the
+  same restart; before it did, such a viewer froze for up to 8 s;
+- damage from a lost packet heals over a whole refresh cycle instead of at the next one-second key frame;
+- recorders that cut files at key frames (Frigate segments, go2rtc HLS) get one every 8 s.
+
+Worth turning on when a client shows a broken band at every key frame over a weak link. A camera whose settings
+file already says `main_gdr = true` keeps it; switch it off over MQTT or the ONVIF relay.
 
 ## Slice split (`main_slice_split`)
 
@@ -164,8 +173,8 @@ decodes them in hardware:
 - **Slice split:** several slices a frame, sent in order, are part of every H.264 profile. Android requires
   Baseline and Main profile decoders; only arbitrary slice order (ASO), flexible macroblock order (FMO) and redundant
   slices are optional, and the encoder uses none of them.
-- **Gradual refresh:** the refresh bands are ordinary intra macroblocks inside P frames, and a joining viewer
-  still starts at a real key frame, so no decoder support beyond plain P frames is needed.
+- **Gradual refresh** (off by default): the refresh bands are ordinary intra blocks inside P frames, and a joining
+  viewer still starts at a real key frame, so no decoder support beyond plain P frames is needed.
 - **Colour range:** the video processor writes luma over the whole 0 to 255 range, and both H.264 streams say
   so in their VUI (full range, BT.709 primaries and transfer, BT.601 matrix as in JPEG). Without the flag, which
   the vendor stack never sends, a player assumes 16 to 235 and clips what lies outside: 8 to 20 % of the picture
