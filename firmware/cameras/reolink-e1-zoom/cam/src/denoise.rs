@@ -2,17 +2,21 @@
 //!
 //! A graph that the video processor does not accept stalls every output, a stalled stream resets the camera
 //! through the watchdog, and three counted starts select the vendor stack (`docs/recovery.md`).
-//! So a start that turns the feature on first writes a marker; a start that finds the marker knows the last
-//! one never proved healthy and runs the plain graph instead. The media loop deletes the marker once both
-//! streams delivered for [`crate::pipeline::TRIAL_PROVEN_MS`].
+//! So a start that turns the feature on first writes a marker counting the starts that have not proved healthy,
+//! and after [`MAX_UNPROVEN`] of them the next one runs the plain graph. The media loop deletes the marker once
+//! both streams delivered for [`crate::pipeline::TRIAL_PROVEN_MS`].
 //!
-//! | setting `isp_3dnr` | main stream | marker | this start | marker after |
+//! One interrupted start (a power cut, a reboot inside the trial) must not turn the feature off for good, so two
+//! are allowed; and a plain start that was held back and then ran healthy lowers the count again, so the start
+//! after it tries once more. A graph that really does not work therefore costs at most one reset per reboot after
+//! the first two, and never the three counted starts.
+//!
+//! | setting `isp_3dnr` | main stream | unproven starts | this start | marker after |
 //! |---|---|---|---|---|
-//! | off | any | present | plain graph | removed (the way to retry: off, reboot, on, reboot) |
-//! | off | any | absent | plain graph | absent |
+//! | off | any | any | plain graph | removed |
 //! | on | not the full sensor frame | any | plain graph | untouched |
-//! | on | full sensor frame | present | plain graph, logged | present |
-//! | on | full sensor frame | absent | 3D noise reduction | written first, removed when proven |
+//! | on | full sensor frame | 0 or 1 | 3D noise reduction | count raised first, removed when proven |
+//! | on | full sensor frame | 2 | plain graph, logged | lowered to 1 once the plain graph has proven healthy |
 
 use std::fs;
 use std::io::{self, Write};
@@ -20,6 +24,8 @@ use std::path::{Path, PathBuf};
 
 /// Where production keeps the marker (a RAM-only diagnostic run uses `/mnt/tmp`).
 pub const MARKER: &str = "/mnt/para/cam-3dnr.trial";
+/// Starts in a row that may fail to prove healthy before the feature is held back for one start.
+pub const MAX_UNPROVEN: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trial {
@@ -33,6 +39,9 @@ pub enum Decision {
     Plain,
     /// Build the graph with 3D noise reduction; the marker is written.
     Trial,
+    /// Build the plain graph because the last starts with 3D noise reduction never proved healthy. Once this one
+    /// has, [`Trial::allow_another`] gives the next start a new try.
+    Held,
 }
 
 impl Trial {
@@ -44,12 +53,20 @@ impl Trial {
         &self.path
     }
 
-    /// Decides, with the file effects of the table above. A marker that cannot be written means no trial:
-    /// the feature fails closed.
+    /// Starts that began with 3D noise reduction and never proved healthy. A marker from an older build says
+    /// `trial` and counts as one; one that cannot be read counts as too many, so the feature fails closed.
+    fn unproven(&self) -> u32 {
+        match fs::read_to_string(&self.path) {
+            Ok(text) => text.trim().parse().unwrap_or(1),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            Err(_) => MAX_UNPROVEN,
+        }
+    }
+
+    /// Decides, with the file effects of the table above. A marker that cannot be written means no trial.
     pub fn decide(&self, wanted: bool, full_size_main: bool) -> Decision {
-        let present = self.path.exists();
         if !wanted {
-            if present {
+            if self.path.exists() {
                 match fs::remove_file(&self.path) {
                     Ok(()) => eprintln!(
                         "denoise: 3D noise reduction is off; the failed-trial marker is cleared"
@@ -65,14 +82,15 @@ impl Trial {
             );
             return Decision::Plain;
         }
-        if present {
+        let unproven = self.unproven();
+        if unproven >= MAX_UNPROVEN {
             eprintln!(
-                "denoise: the last 3D noise reduction start never proved healthy; running without it \
-                 (turn isp_3dnr off, reboot, turn it on and reboot to try again)"
+                "denoise: the last {unproven} starts with 3D noise reduction never proved healthy; running \
+                 without it this time"
             );
-            return Decision::Plain;
+            return Decision::Held;
         }
-        match self.write() {
+        match self.write(unproven + 1) {
             Ok(()) => Decision::Trial,
             Err(e) => {
                 eprintln!(
@@ -93,14 +111,21 @@ impl Trial {
         }
     }
 
-    /// Created exclusively and synced with its directory, so a reset right after cannot lose it.
-    fn write(&self) -> io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&self.path)?;
-        file.write_all(b"trial\n")?;
+    /// A held-back start ran healthy without the feature: let the next start try it once more.
+    pub fn allow_another(&self) {
+        match self.write(MAX_UNPROVEN - 1) {
+            Ok(()) => eprintln!("denoise: the next start tries 3D noise reduction again"),
+            Err(e) => eprintln!("denoise: cannot write {}: {e}", self.path.display()),
+        }
+    }
+
+    /// Replaced through a temporary file and synced with its directory, so a reset right after cannot lose it.
+    fn write(&self, unproven: u32) -> io::Result<()> {
+        let temp = self.path.with_extension("tmp");
+        let mut file = fs::File::create(&temp)?;
+        writeln!(file, "{unproven}")?;
         file.sync_all()?;
+        fs::rename(&temp, &self.path)?;
         match self.path.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => fs::File::open(dir)?.sync_all(),
             _ => Ok(()),
@@ -127,14 +152,43 @@ mod tests {
     }
 
     #[test]
-    fn the_next_start_finds_the_marker_and_runs_plain() {
+    fn one_interrupted_start_is_tried_again_and_the_third_start_is_held_back() {
         let t = scratch("next");
         assert_eq!(t.decide(true, true), Decision::Trial);
-        assert_eq!(t.decide(true, true), Decision::Plain);
-        assert!(
-            t.path().exists(),
-            "the marker stays until a human clears it"
+        assert_eq!(
+            t.decide(true, true),
+            Decision::Trial,
+            "one reboot inside the trial"
         );
+        assert_eq!(t.decide(true, true), Decision::Held);
+        assert_eq!(
+            t.decide(true, true),
+            Decision::Held,
+            "until a held start has proven"
+        );
+    }
+
+    #[test]
+    fn a_held_start_that_ran_healthy_earns_one_more_try() {
+        let t = scratch("earned");
+        assert_eq!(t.decide(true, true), Decision::Trial);
+        assert_eq!(t.decide(true, true), Decision::Trial);
+        assert_eq!(t.decide(true, true), Decision::Held);
+        t.allow_another();
+        assert_eq!(t.decide(true, true), Decision::Trial);
+        assert_eq!(
+            t.decide(true, true),
+            Decision::Held,
+            "it failed again: one try, not two"
+        );
+    }
+
+    #[test]
+    fn a_marker_from_an_older_build_counts_as_one_failed_start() {
+        let t = scratch("legacy");
+        fs::write(t.path(), "trial\n").unwrap();
+        assert_eq!(t.decide(true, true), Decision::Trial);
+        assert_eq!(t.decide(true, true), Decision::Held);
     }
 
     #[test]

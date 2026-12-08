@@ -19,7 +19,7 @@ struct State {
     restarts: Vec<u64>,
     /// Bumped on every report, so the owner republishes states the moment something was applied.
     reports: u64,
-    /// The marker of the 3D noise reduction trial this start runs, until it is proven.
+    /// The marker of the 3D noise reduction trial this start runs (or holds back), until it is proven.
     trial: Option<crate::denoise::Trial>,
     /// Raised by the main hub when a viewer subscribes (see `Hub::on_subscribe_wants_key`).
     key_wanted: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -88,6 +88,14 @@ impl Handoff {
         s.trial = Some(trial);
     }
 
+    /// This start holds 3D noise reduction back after failed trials; once the plain graph has proven healthy
+    /// the next start tries again.
+    pub fn arm_held_denoise(&self, trial: crate::denoise::Trial) {
+        let mut s = self.state();
+        s.initial.denoise = Some(false);
+        s.trial = Some(trial);
+    }
+
     pub fn request_audio(&self, t: Tuning) {
         self.state().pending.audio = Some(t);
     }
@@ -141,8 +149,13 @@ impl Tuner for &Handoff {
     }
 
     fn denoise_proven(&mut self) {
-        if let Some(trial) = self.state().trial.take() {
-            trial.finish();
+        let mut s = self.state();
+        if let Some(trial) = s.trial.take() {
+            if s.initial.denoise == Some(false) {
+                trial.allow_another();
+            } else {
+                trial.finish();
+            }
         }
     }
 
@@ -171,6 +184,7 @@ impl Tuner for &Handoff {
             Tuned::Main {
                 applied,
                 refused,
+                at_start,
                 restart_ms,
             } => {
                 s.main = Some(applied);
@@ -178,7 +192,10 @@ impl Tuner for &Handoff {
                     s.restarts.push(restart_ms);
                 }
                 if let Some(e) = refused {
-                    s.refusals.push(format!("main stream: {e}"));
+                    // The settings owner saves what runs after a refused live change (a `main stream` refusal).
+                    // What the camera fell back to at startup is shown but never saved over the user's values.
+                    let when = if at_start { "at startup, " } else { "" };
+                    s.refusals.push(format!("{when}main stream: {e}"));
                 }
             }
         }

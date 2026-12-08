@@ -1007,8 +1007,10 @@ impl Owner {
     pub fn arm_denoise(&self, trial: crate::denoise::Trial) {
         let s = self.store.settings();
         let full = s.main_stream().dim == MAIN_SIZES[0];
-        if trial.decide(s.denoise(), full) == crate::denoise::Decision::Trial {
-            self.media.arm_denoise(trial);
+        match trial.decide(s.denoise(), full) {
+            crate::denoise::Decision::Trial => self.media.arm_denoise(trial),
+            crate::denoise::Decision::Held => self.media.arm_held_denoise(trial),
+            crate::denoise::Decision::Plain => {}
         }
     }
 }

@@ -560,6 +560,7 @@ fn audio_and_stream_settings_go_to_the_media_thread_and_states_show_what_it_appl
             step: hdal::Step::VideoencRetune,
             code: -22,
         }),
+        at_start: false,
         restart_ms: 900,
     });
     d.tick(Duration::from_secs(1)).unwrap();
@@ -571,6 +572,42 @@ fn audio_and_stream_settings_go_to_the_media_thread_and_states_show_what_it_appl
     d.shutdown();
     let s = d.states().unwrap();
     assert_eq!(s["main_resolution"], "1920x1440", "persisted as what runs");
+}
+
+#[test]
+fn what_the_camera_fell_back_to_at_startup_is_shown_but_never_saved_over_the_settings() {
+    use cam::pipeline::{Tuned, Tuner};
+    let o = owner(None);
+    let media = Arc::clone(&o.media);
+    let mut d = device_with(FakeHw::new(1800), o);
+    let mut t = &*media;
+    t.report(Tuned::Main {
+        applied: cam::pipeline::MainStream::of(
+            &cam::pipeline::PipelineConfig::e1_zoom().streams[0],
+        ),
+        refused: Some(hdal::Error {
+            step: hdal::Step::VideoencRecv,
+            code: -110,
+        }),
+        at_start: true,
+        restart_ms: 900,
+    });
+    d.tick(Duration::from_secs(1)).unwrap();
+    let s = d.states().unwrap();
+    assert!(
+        s["settings"].contains("at startup, main stream"),
+        "{}",
+        s["settings"]
+    );
+    assert_eq!(
+        s["main_resolution"], "1920x1440",
+        "the state shows what runs"
+    );
+    // The stored settings are untouched: the next change asks for the user's own size again.
+    d.apply(&setting("main_bitrate", "2000")).unwrap();
+    let request = t.next().unwrap().main.unwrap();
+    assert_eq!(request.dim, hdal::Dim { w: 2592, h: 1944 });
+    assert_eq!(request.fps, 30);
 }
 
 #[test]

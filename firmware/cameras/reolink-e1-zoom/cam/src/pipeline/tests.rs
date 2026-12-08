@@ -875,10 +875,11 @@ fn a_capture_that_cannot_restart_at_all_is_a_media_error_without_a_second_stop()
     assert_eq!(hw.calls.last(), Some(&"common_uninit"));
 }
 
+/// A 30 fps stream the plain graph does not cap (it is no wider than 1280), for the stall guard.
 fn fast_main() -> MainStream {
     MainStream {
         codec: hdal::enc::Codec::H264,
-        dim: hdal::Dim { w: 2592, h: 1944 },
+        dim: hdal::Dim { w: 1280, h: 960 },
         bitrate_bps: 4_096_000,
         fps: 30,
         gdr: false,
@@ -925,8 +926,72 @@ fn a_persisted_main_stream_that_starves_the_sub_stream_reverts_to_stock_at_start
     let stock = MainStream::of(&PipelineConfig::e1_zoom().streams[0]);
     assert!(matches!(
         tuner.reports.last(),
-        Some(Tuned::Main { applied, refused: Some(_), .. }) if *applied == stock
+        Some(Tuned::Main { applied, refused: Some(_), at_start: true, .. }) if *applied == stock
     ));
+}
+
+fn wide_fast_main() -> MainStream {
+    MainStream {
+        dim: hdal::Dim { w: 2592, h: 1944 },
+        ..fast_main()
+    }
+}
+
+#[test]
+fn the_plain_graph_starts_a_wide_main_stream_at_15_fps_and_reports_no_refusal() {
+    let mut hw = Fake::default();
+    hw.starve_sub_above_fps = Some(15);
+    let mut tuner = Script::new(vec![]);
+    tuner.initial.main = Some(wide_fast_main());
+    run_tuned(&mut hw, &mut tuner, 1500).unwrap();
+    let (_, main) = hw.enc_specs.iter().rfind(|(i, _)| *i == 0).unwrap();
+    assert_eq!((main.dim.w, main.fps, main.gop), (2592, 15, 15));
+    assert!(
+        tuner
+            .reports
+            .iter()
+            .all(|r| matches!(r, Tuned::Main { refused: None, .. } | Tuned::Audio { .. })),
+        "{:?}",
+        tuner.reports
+    );
+}
+
+#[test]
+fn the_plain_graph_caps_a_live_change_and_reports_what_runs() {
+    let mut hw = Fake::default();
+    hw.starve_sub_above_fps = Some(15);
+    let mut tuner = Script::new(vec![(
+        100,
+        MediaTuning {
+            main: Some(wide_fast_main()),
+            ..Default::default()
+        },
+    )]);
+    run_tuned(&mut hw, &mut tuner, 1500).unwrap();
+    assert!(matches!(
+        tuner.reports.last(),
+        Some(Tuned::Main { applied, refused: None, at_start: false, .. })
+            if applied.fps == PLAIN_MAX_FPS && applied.dim.w == 2592
+    ));
+}
+
+#[test]
+fn with_3d_noise_reduction_a_wide_main_stream_keeps_30_fps() {
+    let mut hw = Fake::default();
+    let mut tuner = denoising(full_main(30));
+    run_tuned(&mut hw, &mut tuner, 30).expect("runs");
+    let (_, main) = hw.enc_specs.iter().find(|(i, _)| *i == 0).unwrap();
+    assert_eq!(main.fps, 30);
+}
+
+#[test]
+fn a_held_back_start_runs_plain_and_still_reports_when_it_has_proven_itself() {
+    let mut hw = Fake::default();
+    let mut tuner = denoising(full_main(15));
+    tuner.initial.denoise = Some(false);
+    run_tuned(&mut hw, &mut tuner, 18_500).expect("runs");
+    assert_eq!(count(&hw, "videoproc_set_ref_out"), 0, "the plain graph");
+    assert_eq!(tuner.proven, 1);
 }
 
 #[test]
@@ -947,7 +1012,7 @@ fn a_sustainable_main_change_survives_probation() {
     run_tuned(&mut hw, &mut tuner, 2500).unwrap();
     assert!(matches!(
         tuner.reports.last(),
-        Some(Tuned::Main { applied, refused: None, .. }) if applied.fps == 15 && applied.dim.w == 2592
+        Some(Tuned::Main { applied, refused: None, .. }) if applied.fps == 15 && applied.dim.w == 1280
     ));
 }
 
@@ -1015,7 +1080,10 @@ fn a_failing_jpeg_encoder_turns_snapshots_off_and_video_runs_on() {
 }
 
 fn full_main(fps: u32) -> MainStream {
-    MainStream { fps, ..fast_main() }
+    MainStream {
+        fps,
+        ..wide_fast_main()
+    }
 }
 
 /// A tuner that builds the graph with 3D noise reduction and the given main stream.

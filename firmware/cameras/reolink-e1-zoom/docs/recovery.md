@@ -25,9 +25,10 @@ per boot, so removing the flag takes effect on the **next** boot, never in the r
 ## A 3D noise reduction start that never proved healthy
 
 `/mnt/para/cam-3dnr.trial` exists from the moment a start with `isp_3dnr` on builds its graph until both streams
-have delivered for 180 s. While it exists the next start runs the plain graph (the failed attempt costs one
-reset, never the three counted starts that select the vendor stack). Remove it by turning `isp_3dnr` off and
-rebooting, or `rm /mnt/para/cam-3dnr.trial` over SSH. Details: [settings.md](settings.md#3d-noise-reduction-isp_3dnr).
+have delivered for 180 s, and holds the number of such starts that did not. After two, the next start runs the
+plain graph (so the failures cost two resets, never the three counted starts that select the vendor stack), and once
+that one has run healthy the following start tries again. `rm /mnt/para/cam-3dnr.trial` over SSH forgets the count.
+Details: [settings.md](settings.md#3d-noise-reduction-isp_3dnr).
 
 ## Three failed starts
 

@@ -60,6 +60,23 @@ pub const SLICE_ROWS: u32 = 8;
 /// With gradual decoder refresh the encoder still makes a full key frame this often (seconds): the encoder takes no
 /// interval of 0 (`HD_RESULT -2` [V]), and recorders that cut at key frames need some.
 pub const GDR_GOP_SECONDS: u32 = 8;
+/// The graph without 3D noise reduction gives every processor output one pool of four sensor-size buffers, and a
+/// main stream wider than this above [`PLAIN_MAX_FPS`] keeps them all busy until the sub stream stops [V].
+const PLAIN_UNCAPPED_WIDTH: u32 = 1280;
+pub const PLAIN_MAX_FPS: u32 = 15;
+
+/// `spec` as the plain graph can run it: [`PLAIN_MAX_FPS`] at most for a wide main stream.
+fn plain_graph_main(spec: EncSpec) -> EncSpec {
+    if spec.dim.w <= PLAIN_UNCAPPED_WIDTH || spec.fps <= PLAIN_MAX_FPS {
+        return spec;
+    }
+    MainStream {
+        fps: PLAIN_MAX_FPS,
+        ..MainStream::of(&spec)
+    }
+    .spec()
+}
+
 /// Key frames asked for on behalf of joining viewers are at least this far apart.
 const KEY_REQUEST_GAP_MS: u64 = 1000;
 
@@ -107,8 +124,9 @@ impl MainStream {
 pub struct MediaTuning {
     pub audio: Option<Tuning>,
     pub main: Option<MainStream>,
-    /// Startup only: build the graph with 3D noise reduction (the main encoder on the processor's
-    /// reference path). Ignored unless the main stream is the full sensor frame; never a live request.
+    /// Startup only: `Some(true)` builds the graph with 3D noise reduction (the main encoder on the processor's
+    /// reference path), `Some(false)` is a start that holds it back after failed trials and still reports when it
+    /// has proven healthy. Ignored unless the main stream is the full sensor frame; never a live request.
     pub denoise: Option<bool>,
 }
 
@@ -122,6 +140,9 @@ pub enum Tuned {
     Main {
         applied: MainStream,
         refused: Option<Error>,
+        /// The report is about the stream the camera started with: whatever replaced the persisted values
+        /// there runs now but is not saved over them.
+        at_start: bool,
         /// How long the main path was stopped (0 at startup).
         restart_ms: u64,
     },
@@ -368,6 +389,16 @@ impl Graph {
         // The reference frame must be the processor's input size and the main encoder cannot scale, so
         // only a full-size main stream can have it; anything else runs the plain graph.
         let denoise = denoise && streams[0].dim == cfg.cap.dim;
+        if !denoise && main.is_some() {
+            let capped = plain_graph_main(streams[0]);
+            if capped != streams[0] {
+                eprintln!(
+                    "main stream: {} fps needs 3D noise reduction at this size; running {} fps",
+                    streams[0].fps, capped.fps
+                );
+                streams[0] = capped;
+            }
+        }
         let single = [cfg.cap.pool];
         let pools: &[MemPool] = if denoise { &cfg.denoise_pools } else { &single };
         step!(hw.common_init());
@@ -857,6 +888,7 @@ where
             tuner.report(Tuned::Main {
                 applied: MainStream::of(&applied),
                 refused: g.main_refused.take(),
+                at_start: true,
                 restart_ms: 0,
             });
         }
@@ -902,7 +934,7 @@ where
         let mut probation = g
             .main
             .filter(|m| *m != cfg.streams[0])
-            .map(|_| (start, cfg.streams[0]));
+            .map(|_| (start, cfg.streams[0], true));
         // The snapshot encoder is polled on its own: whatever goes wrong with it costs snapshots only.
         let mut jpeg = match g.start_jpeg(hw) {
             Ok(e) => Some(e),
@@ -912,8 +944,9 @@ where
             }
         };
         let mut snapshot_until: Option<u64> = None;
-        // A graph with 3D noise reduction is on trial until both streams have delivered for a while.
-        let mut trial = g.denoise.then_some(start);
+        // A graph with 3D noise reduction is on trial until both streams have delivered for a while; a start that
+        // holds the feature back proves itself the same way.
+        let mut trial = (g.denoise || initial.denoise == Some(false)).then_some(start);
         let mut last_key_request: Option<u64> = None;
         while keep_going() {
             if let Some(e) = jpeg {
@@ -952,7 +985,7 @@ where
                 eprintln!("snapshot: no picture in {SNAPSHOT_WAIT_MS} ms");
                 tuner.snapshot_done(Err("snapshot: the encoder delivered no picture".into()));
             }
-            if let Some((since, fallback)) = probation {
+            if let Some((since, fallback, at_start)) = probation {
                 let now = hw.now_ms();
                 let silent = last
                     .iter()
@@ -968,6 +1001,7 @@ where
                             step: Step::VideoencRecv,
                             code: STALLED,
                         })),
+                        at_start,
                         restart_ms: hw.now_ms() - started,
                     });
                 } else if now.saturating_sub(since) > PROBATION_MS {
@@ -998,21 +1032,40 @@ where
                 if let Some(want) = request.audio {
                     tuning = retune_audio(hw, tuning, want, &mut cap, tuner)?;
                 }
-                if let Some(want) = request.main
-                    && g.main.map(|m| MainStream::of(&m)) != Some(want)
-                {
-                    let started = hw.now_ms();
-                    let previous = g.main.unwrap_or(cfg.streams[0]);
-                    let refused = g.retune_main(hw, &want.spec())?;
-                    if refused.is_none() {
-                        probation = Some((hw.now_ms(), previous));
-                        last = [hw.now_ms(); 2];
+                if let Some(want) = request.main {
+                    // The plain graph runs a capped frame rate; the persisted wish stays as the user set it.
+                    let spec = if g.denoise {
+                        want.spec()
+                    } else {
+                        plain_graph_main(want.spec())
+                    };
+                    if spec.fps != want.fps {
+                        eprintln!(
+                            "main stream: {} fps needs 3D noise reduction at this size; running {} fps",
+                            want.fps, spec.fps
+                        );
                     }
-                    tuner.report(Tuned::Main {
-                        applied: MainStream::of(&g.main.unwrap_or(cfg.streams[0])),
-                        refused,
-                        restart_ms: hw.now_ms() - started,
-                    });
+                    let unchanged =
+                        g.main.map(|m| MainStream::of(&m)) == Some(MainStream::of(&spec));
+                    let started = hw.now_ms();
+                    let mut refused = None;
+                    if !unchanged {
+                        let previous = g.main.unwrap_or(cfg.streams[0]);
+                        refused = g.retune_main(hw, &spec)?;
+                        if refused.is_none() {
+                            probation = Some((hw.now_ms(), previous, false));
+                            last = [hw.now_ms(); 2];
+                        }
+                    }
+                    // A capped request that changes nothing is still reported, so its state shows what runs.
+                    if !unchanged || spec.fps != want.fps {
+                        tuner.report(Tuned::Main {
+                            applied: MainStream::of(&g.main.unwrap_or(cfg.streams[0])),
+                            refused,
+                            at_start: false,
+                            restart_ms: hw.now_ms() - started,
+                        });
+                    }
                 }
             }
             // Raw frames arrive every 21.3 ms, faster than a loop turn can take: drain what the driver's

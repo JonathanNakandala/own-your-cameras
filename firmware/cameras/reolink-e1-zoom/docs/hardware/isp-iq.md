@@ -152,4 +152,5 @@ from 2592x1944 is refused (it would break the size match and stall every output)
 
 See `settings.md` (`isp_3dnr`) and `recovery.md` (the trial marker): a graph the processor does not accept stalls
 every output and a stalled stream resets the camera, so a start with the setting on writes `/mnt/para/cam-3dnr.trial`
-first and deletes it after 180 s of both streams delivering; a start that finds it runs the plain graph.
+first and deletes it after 180 s of both streams delivering; after two starts that did not get there, the next
+runs the plain graph.

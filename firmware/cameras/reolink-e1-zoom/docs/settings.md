@@ -71,9 +71,11 @@ lets 3D noise reduction run. Only the main stream has the choice: the sub stream
   gradual refresh and slice split at 15 and 30 fps, and the CPU load is the same [V]. The encoder takes Main
   profile at level 5.1 and writes the same full-range colour flags as H.264.
 - **The defaults go together:** at 30 fps each frame gets half the bits it gets at 15, which is why the first-run
-  bitrate is the 6144 kbit/s it is. 30 fps at full size works with 3D noise reduction on, the default. With it off
-  the plain graph gives all outputs one pool of four sensor-size buffers, and at 30 fps the sub stream is starved
-  (1 frame in 10 s [V]); keep `main_fps` at 15 there, or leave 3D noise reduction on.
+  bitrate is the 6144 kbit/s it is. 30 fps at full size works with 3D noise reduction on, the default. Without
+  it (the setting off, or held back after failed starts) the plain graph gives all outputs one pool of four
+  sensor-size buffers, and above 15 fps a wide main stream starves the sub stream (1 frame in 10 s at 30 fps [V]).
+  The daemon therefore runs a main stream wider than 1280 at 15 fps at most there. `main_fps` keeps the value you
+  set, its state shows what runs, and the log says why.
 - **Settings saved by an older firmware keep their values.** A camera whose file already says `main_fps = 15` or
   `main_bitrate = 4096` keeps them; only `main_codec`, which was not in the file, takes the new default. Change those
   two over MQTT (or delete the lines) to move to the new first-run values.
@@ -103,9 +105,12 @@ setting snaps back; `main_fps` and `main_bitrate` change live as usual. Night fr
 at the same bitrate ([hardware/isp-iq.md](hardware/isp-iq.md#3d-noise-reduction-in-the-video-processor-isp_3dnr)).
 
 Safety: a start with the setting on writes the marker `/mnt/para/cam-3dnr.trial` before building the graph and
-deletes it once both streams delivered for 180 s. A start that finds the marker runs the plain graph and logs why,
-because the last attempt never proved healthy. To try again: turn `isp_3dnr` off, reboot (the marker is removed),
-turn it on, reboot. A marker that cannot be written also means no 3D noise reduction.
+deletes it once both streams delivered for 180 s. The marker counts the starts that never got that far. One is
+tolerated (a reboot or power cut inside the trial must not turn the feature off); after two the next start runs the
+plain graph and logs why. When that plain start has run healthy for 180 s it lowers the count, so the start after it
+tries once more: a graph that really does not work costs one reset per reboot, never the three counted starts.
+Turning `isp_3dnr` off and rebooting removes the marker. A marker that cannot be written means no 3D noise
+reduction.
 
 ## Gradual refresh (`main_gdr`)
 
@@ -223,7 +228,9 @@ go2rtc stream of the main path followed every change by itself, including 2592×
 A sub stream that stops delivering trips the watchdog's 5 s encoder budget and resets the camera, and a
 persisted value would repeat that every boot. So a main-stream change, and a non-stock persisted main
 stream at boot, are on probation for 10 s: if either stream is silent for 2 s the media thread restores
-the previous (at boot: stock) main stream, the `settings` sensor reports the refusal, and the store
-saves what runs. Resolution and fps stay independent settings; combinations the encoders cannot
+the previous (at boot: stock) main stream and the `settings` sensor reports the refusal. After a refused
+live change the store saves what runs. What the camera fell back to at startup is only shown: your saved values
+stay, and the next start tries them again. Resolution and fps stay independent settings; combinations the encoders
+cannot
 sustain are refused by measurement, not by a table. Highest sustained bitrate: 8.2 Mbit/s
 (2592×1944 at 30 fps, before the sub stream's starvation was known).
