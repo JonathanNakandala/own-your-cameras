@@ -103,6 +103,17 @@ impl LifecycleHealth {
             })
     }
 
+    /// The sources that have not beaten within their budget: why the watchdog stops being fed.
+    pub fn stale(&self, now: Duration) -> Vec<Progress> {
+        Progress::ALL
+            .into_iter()
+            .filter(|source| {
+                let last = self.0.last[*source as usize].load(Ordering::Acquire);
+                last == u64::MAX || millis(now).saturating_sub(last) >= millis(source.max_age())
+            })
+            .collect()
+    }
+
     pub fn may_feed(&self, now: Duration) -> bool {
         !self.stopped() && (now < STARTUP_GRACE || self.progressing(now))
     }

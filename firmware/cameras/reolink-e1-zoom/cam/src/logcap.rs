@@ -10,6 +10,25 @@ pub const CAP_BYTES: u64 = 256 * 1024;
 pub const LOG_FILE: &str = "/mnt/tmp/cam-serve.log";
 const MARKER: &[u8] = b"\n[cam: log cap reached; further output discarded]\n";
 
+/// How much of the newest output [`recent`] keeps.
+const RECENT_BYTES: usize = 3 * 1024;
+static RECENT: std::sync::Mutex<std::collections::VecDeque<u8>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+fn remember(bytes: &[u8]) {
+    let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    recent.extend(bytes);
+    let excess = recent.len().saturating_sub(RECENT_BYTES);
+    recent.drain(..excess);
+}
+
+/// The newest output, kept also after the log file has reached its cap, for the crash log.
+pub fn recent() -> String {
+    let recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    let bytes: Vec<u8> = recent.iter().copied().collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// Best-effort bounded logging. A four-chunk queue isolates the input drain from a blocked
 /// sink. Once the byte cap or queue budget is reached, discard the remaining input. The cap
 /// marker is best-effort too. At EOF the sink is joined; production exits the whole process instead.
@@ -36,6 +55,7 @@ pub fn drain(mut from: impl Read, mut to: impl Write + Send, cap: u64) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
+            remember(&buf[..n]);
             if capped {
                 continue;
             }

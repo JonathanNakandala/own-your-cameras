@@ -30,6 +30,20 @@ plain graph (so the failures cost two resets, never the three counted starts tha
 that one has run healthy the following start tries again. `rm /mnt/para/cam-3dnr.trial` over SSH forgets the count.
 Details: [settings.md](settings.md#3d-noise-reduction-isp_3dnr).
 
+## What the last starts recorded
+
+The daemon's log is in RAM, so a reset erases it. `/mnt/para/cam-crash.log` survives, and is readable from either
+firmware:
+
+```sh
+ssh root@CAMERA_IP cat /mnt/para/cam-crash.log
+```
+
+Each production start writes a line with the graph it chose and the main stream it asked for, and a second one once
+it has been healthy for 180 s. A failure adds the reason, which progress sources had gone silent, and the last log
+lines. A start with its first line and nothing more was cut off from outside: a power cut, a reboot, or a hang that
+stopped the daemon from writing at all. Times are right only after NTP has answered. The file keeps the newest 24 KiB.
+
 ## Three failed starts
 
 `/mnt/para/cam.crashes` counts unsuccessful attempts plus the running one, `0` to `3`. Each boot with the flag

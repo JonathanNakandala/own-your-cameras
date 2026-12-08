@@ -199,6 +199,10 @@ impl Paths {
         self.under(crate::settings::PATH)
     }
 
+    pub fn crash_log(&self) -> PathBuf {
+        self.under(crate::crashlog::PATH)
+    }
+
     pub fn denoise_trial(&self) -> PathBuf {
         self.under(crate::denoise::MARKER)
     }
@@ -317,7 +321,19 @@ pub fn start<B>(
         ready.mqtt.presets.clone(),
         Box::new(crate::settings::FileDisk::new(paths.presets())),
     );
-    owner.arm_denoise(crate::denoise::Trial::new(paths.denoise_trial()));
+    crate::crashlog::arm(paths.crash_log());
+    let denoise = owner.arm_denoise(crate::denoise::Trial::new(paths.denoise_trial()));
+    let main = owner.store.settings().main_stream();
+    crate::crashlog::note(&format!(
+        "start {attempt}: {denoise:?} graph, main {:?} {}x{} {} fps {} kbit/s gdr={} slices={}",
+        main.codec,
+        main.dim.w,
+        main.dim.h,
+        main.fps,
+        main.bitrate_bps / 1000,
+        main.gdr,
+        main.slices
+    ));
     let media_tuning = Arc::clone(&owner.media);
     hubs.main.on_subscribe_wants_key(media_tuning.key_request());
     let counters = Arc::new(crate::telemetry::StreamCounters::default());
@@ -505,13 +521,30 @@ where
                     .as_mut()
                     .ok_or_else(|| io::Error::other("handoff unavailable"))?;
                 let mut clock = feeder_clock;
-                supervise(handoff, &mut clock, feeder_health, stop, |status| {
+                let (watched, at) = (feeder_health.clone(), clock.clone());
+                let mut noted = false;
+                let result = supervise(handoff, &mut clock, feeder_health, stop, |status| {
                     file.publish(status)?;
                     if let Some(status) = status {
                         let _ = ready_tx.try_send(status);
+                        if status.qualifying && !noted {
+                            noted = true;
+                            crate::crashlog::note("healthy for 180 s");
+                        }
                     }
                     Ok(())
-                })
+                });
+                // Written from the feeder itself: whatever is stuck, this thread is not. A stop that was asked
+                // for (a signal) is not a failure.
+                if let Err(error) = &result
+                    && !stop.load(Ordering::Acquire)
+                {
+                    let stale = watched.stale(at.now());
+                    crate::crashlog::failure(&format!(
+                        "watchdog stops being fed: {error}; no progress from {stale:?}"
+                    ));
+                }
+                result
             }) {
             Ok(feeder) => feeder,
             Err(error) => {
@@ -668,6 +701,9 @@ fn finish<H>(
         (true, _) => Err(io::Error::other("runtime stopped before media started")),
         (false, _) => Err(io::Error::other(errors.join("; "))),
     };
+    if let Err(error) = &result {
+        crate::crashlog::failure(&format!("runtime failed: {error}"));
+    }
     Outcome { result, handoff }
 }
 

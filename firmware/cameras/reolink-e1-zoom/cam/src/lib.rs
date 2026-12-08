@@ -25,6 +25,7 @@ pub mod telemetry;
 
 // The hardware it drives.
 pub mod control_stop;
+pub mod crashlog;
 pub mod ir;
 mod isp_iq;
 pub mod orientation;

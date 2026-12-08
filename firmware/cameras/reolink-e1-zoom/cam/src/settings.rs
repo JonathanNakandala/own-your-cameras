@@ -1004,14 +1004,16 @@ impl Owner {
 impl Owner {
     /// Decides whether this start runs 3D noise reduction (the setting, the main size and the trial marker, see
     /// [`crate::denoise`]) and tells the media hand-off. Call once, before the media thread starts.
-    pub fn arm_denoise(&self, trial: crate::denoise::Trial) {
+    pub fn arm_denoise(&self, trial: crate::denoise::Trial) -> crate::denoise::Decision {
         let s = self.store.settings();
         let full = s.main_stream().dim == MAIN_SIZES[0];
-        match trial.decide(s.denoise(), full) {
+        let decision = trial.decide(s.denoise(), full);
+        match decision {
             crate::denoise::Decision::Trial => self.media.arm_denoise(trial),
             crate::denoise::Decision::Held => self.media.arm_held_denoise(trial),
             crate::denoise::Decision::Plain => {}
         }
+        decision
     }
 }
 
