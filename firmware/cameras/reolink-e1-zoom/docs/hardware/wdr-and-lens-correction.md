@@ -38,9 +38,23 @@ The sensor driver (`nvt_sen_os05a10.ko`) has seven modes [F, table read from `.d
 
 The two wider 30 fps 10-bit modes (type 2) look like the sensor's built-in HDR, and match the stock's "builtin HDR"
 code path [I]; the type values are not decoded against a header. Nothing here proves the sensor combines two exposures
-in them, that the ISP then accepts the result, or that it fits the memory budget. Also note the ISP's own check: only two
-of SHDR (or WDR), AF and ETH can be on in the capture block at once (a string in `libhdal.so`), so the autofocus the
-daemon needs limits what can be added.
+in them, that the ISP then accepts the result, or that it fits the memory budget. The capture block's own rule (`libhdal.so`, `hd_videocap_set`, `HD_VIDEOCAP_PARAM_CTRL` case at 0x1bc3c [D]): if
+SHDR (0x1000) or WDR (0x800) is set and AF (0x400) and ETH (0x2000) are both set, the call fails with "Only two of SHDR
+(or WDR), AF and ETH could be enabled at the same time". So WDR or SHDR together with AF is allowed; it is the third one,
+ETH (an edge-statistics block the daemon does not use), that is refused. Autofocus does not block HDR.
+
+How the stock switches HDR (`device` 0x94084 and neighbours [D]):
+
+- A gate reads the model flag behind `support_isp_hdr` (`dvr.xml`); with it 0 the switch returns at once, printing
+  "not support hdr..." when debug output is on.
+- With it 1, a change of the HDR mode stores the new mode in the media context, requests a frame drop, waits for the
+  encoder threads to stop, and rebuilds the graph: it is a restart of the whole media path, not a live toggle.
+- Two flag files in `/mnt/tmp` choose the capture's pixel format on the way [D]: `builtin_hdr` present gives
+  `0xf10c0000`, absent gives `0xf20c0000` (the `0xf1`/`0xf2` top byte reads as frame count 1 or 2 and `0c` as 12 bits;
+  not decoded against a header). `switch_hdr_not_reset` skips part of the reset. `enable_hdr` and `disable_hdr` are
+  debug triggers.
+- The capture then gets `HD_VIDEOCAP_FUNC_SHDR` and `VENDOR_VIDEOCAP_PARAM_BUILTIN_HDR`, the AE target (`AET_ITEM_SHDR`,
+  with its own target-luma table for HDR) and the ISP loads the `_hdr` tuning file.
 
 **The daemon does not run the stock's sensor mode [V].** Stock captures `2560x1920 RAW12` (the 12-bit 30 fps linear
 mode) and the ISP reports `PROC func.(h): C`. The daemon asks for `2592x1944` with `sen_mode` AUTO and gets `RAW10` (`vcap/info`
