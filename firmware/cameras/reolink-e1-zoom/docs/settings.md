@@ -128,6 +128,83 @@ tries once more: a graph that really does not work costs one reset per reboot, n
 Turning `isp_3dnr` off and rebooting removes the marker. A marker that cannot be written means no 3D noise
 reduction.
 
+## Rate control and encoder quality (`main_rate_mode` and the settings around it)
+
+Everything here applies to the main stream, restarts the main encoder like the other main-stream settings, and defaults
+to what always ran: constant bitrate, quantiser 10 to 45, and the driver's own adaptive quantisation, row-level rate
+control and deblocking (the last three are written only when a setting differs from the driver's start; a retune
+writes them back).
+
+| Setting | What it is |
+|---|---|
+| `main_rate_mode` | `CBR`, `VBR` or `EVBR`. Fixed quantiser is left out: with H.265 it dereferences a null pointer in the kernel driver and the encoder is gone until a reboot [V]. |
+| `main_qp_min`, `main_qp_max` | The quantiser (0 to 51, higher is coarser) the rate control keeps to. |
+| `main_static_time`, `main_ip_weight`, `main_motion_aq` | Seconds a still picture is held, key frame against other frame bits (-100 to 100 %), quantiser shift by motion (-15 to 15). |
+| `main_vbr_change` | VBR: how soon after a change the rate control follows (0 to 100). |
+| `main_still_frames`, `main_motion_ratio`, `main_still_qp` | EVBR: frames before a picture counts as still, how much of a frame may move, the still quantiser. |
+| `main_aq`, `main_aq_strength`, `main_aq_range` | Adaptive quantisation: on, strength (1 to 8), how far the quantiser moves per block (0 to 8). |
+| `main_row_rc` | Row-level rate control, on in the driver. |
+| `main_deblock_idc`, `main_deblock_alpha`, `main_deblock_beta` | The in-loop deblocking filter: 0 filters everywhere, 1 not at all, alpha and beta -12 to 12. |
+
+### What each one buys [V]
+
+Measured on one camera, in its own saved view, 2592x1944 at 30 fps, H.265, 3D noise reduction, slices, key frame every
+second. Method and scripts: a RAM-only `cam serve --diagnostic` steps through the variants live (`--set`), going first to
+the saved Default preset (`--goto`); each 36 s slot is scored against the temporal mean of the best-quality (8 Mbit/s)
+slots on both sides of it, so the slow change of the light cancels. A single frame cannot be compared with a clean
+source (there is none, and a blurrier stream sits closer to a noise-free mean), so the score is the **fine detail the
+recording keeps**: its mean picture's luma against a lightly blurred copy, as a percentage of the reference's.
+
+**Bitrate (constant bitrate).** Detail kept, the same in daylight and with the IR light:
+
+| kbit/s | 1000 | 1500 | 2000 | 3000 | 4500 | 6144 |
+|---|---|---|---|---|---|---|
+| detail kept, day | 82 % | 89 % | 92 % | 95 % | 98 % | 99 % |
+| detail kept, night | 81 % | 87 % | 90 % | 96 % | 97 % | 99 % |
+| key frame size | 105 KB | 159 KB | 210 KB | 271 KB | 332 KB | 373 KB |
+
+Each doubling of the bitrate below 3 Mbit/s buys 6 to 7 points; above it the curve flattens. The knee is 2 to 3 Mbit/s
+for a 5 megapixel picture; 3 Mbit/s keeps about 95 % of the detail an 8 Mbit/s stream does, and the 1987 kbit/s that
+Home Assistant sets keeps about 90 %. H.265 is what makes these figures usable; the same bitrates would be far lower
+quality in H.264.
+
+**Rate control mode.** At the same target, VBR and EVBR do not keep more detail per bit than constant bitrate. They
+spend less when the picture is calm and then lose the difference:
+
+| target kbit/s | mode | spent kbit/s | detail kept, day | detail kept, night |
+|---|---|---|---|---|
+| 1500 | CBR | 1548 | 89 % | 87 % |
+| 1500 | VBR | 1548 | 89 % | 88 % |
+| 1500 | EVBR | 1550 / 1242 | 89 % | 84 % |
+| 3000 | CBR | 3073 | 95 % | 96 % |
+| 3000 | VBR | 3084 / 2267 | 95 % | 91 % |
+| 3000 | EVBR | 1469 / 1137 | 87 % | 84 % |
+
+So a lower, steadier bill is not the same as the same picture for less: with EVBR the camera's recording or network bill
+drops by half in a calm room and the picture drops with it. Use CBR for a fixed picture, EVBR only to save bits knowingly.
+
+**The other settings** change the detail kept by this much against the default at the same bitrate (two campaigns, at
+1.5 and 3 Mbit/s; the measurement's own spread is about 3 points, so only a change in the same direction at both
+bitrates, or one of 5 points or more, means something):
+
+| Setting | change in detail kept | verdict |
+|---|---|---|
+| `main_aq_strength` 6 (default 3) | -8 and -10 | loses detail: strong adaptive quantisation smooths texture. Keep it at 3 or less. |
+| `main_aq` off | +2 and +3 | at most a small gain; the effect is near the noise. |
+| `main_deblock_idc` 1 (off) | -4 and -3 | does not help. |
+| `main_deblock_alpha` and `beta` +6 | -4 and -6 | loses detail. |
+| `main_deblock_alpha` and `beta` -6 | +2 and +1 | within the noise. |
+| `main_ip_weight` -30 | -8 and -6 | smaller key frames cost the pictures after them; do not use. |
+| `main_ip_weight` +30 | -9 and +4 | not consistent. |
+| `main_qp_min` 22 | -2 and -17 | a floor this coarse leaves the budget unspent (1267 of 3000 kbit/s). Keep it low. |
+| `main_qp_max` 38 or 51, `main_motion_aq` +-8, `main_static_time` 0 or 12, `main_row_rc` off | -3 to -1 | no effect beyond the noise. |
+
+Nothing beat the defaults by more than the noise. The one setting worth moving is the bitrate. Limits: one scene, a still
+room with cats at times (a moving scene was not measured, and motion is where VBR's saving and a larger frame budget
+matter most), a single sample per setting and bitrate, and fidelity scores (VMAF, SSIM) too erratic to rank settings
+in a room where the light and the cats change; they and the raw numbers are in the (git-ignored) harness under
+`captures/quality/`.
+
 ## Gradual refresh (`main_gdr`)
 
 Off by default; live (the main encoder restarts, 4 to 15 ms). With it on, the main stream no longer sends a full key
