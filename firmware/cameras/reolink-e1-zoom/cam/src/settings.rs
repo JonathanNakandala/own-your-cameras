@@ -189,6 +189,56 @@ pub const MAIN_FPS: (i32, i32) = (5, 30);
 /// arrived. Measured on the camera's go2rtc stream (`docs/hardware/position3d.md`).
 pub const TAP_DELAY_DEFAULT_MS: i32 = 500;
 
+/// The key of the profile select: a named bundle of main stream settings.
+pub const PROFILE_KEY: &str = "main_profile";
+
+/// A named bundle of main stream settings, chosen as one. Only its own settings count: the others stay as they are,
+/// so a setting outside the bundle can change without leaving the profile.
+#[derive(Debug, Clone, Copy)]
+pub struct MainProfile {
+    pub name: &'static str,
+    /// Setting keys with their values as an MQTT payload gives them (`Setting::parse`).
+    pub set: &'static [(&'static str, &'static str)],
+}
+
+/// The profiles, after the "Custom" entry that the select shows whenever the settings match none of them.
+/// Starting points, not tuned results: what was measured is in `docs/settings.md`.
+pub const PROFILES: &[MainProfile] = &[
+    MainProfile {
+        name: "30 fps VBR",
+        set: &[
+            ("main_resolution", "2592x1944"),
+            ("main_fps", "30"),
+            ("main_codec", "H.265"),
+            ("main_rate_mode", "VBR"),
+            ("main_bitrate", "1500"),
+        ],
+    },
+    MainProfile {
+        name: "Detail 15 fps CBR",
+        set: &[
+            ("main_resolution", "2592x1944"),
+            ("main_fps", "15"),
+            ("main_codec", "H.265"),
+            ("main_rate_mode", "CBR"),
+            ("main_bitrate", "4500"),
+        ],
+    },
+    MainProfile {
+        name: "Low bandwidth",
+        set: &[
+            ("main_resolution", "1280x960"),
+            ("main_fps", "15"),
+            ("main_codec", "H.265"),
+            ("main_rate_mode", "VBR"),
+            ("main_bitrate", "800"),
+        ],
+    },
+];
+
+/// The profile select's options: [`PROFILES`] after "Custom" (index 0), in step (a test checks it).
+pub const PROFILE_NAMES: &[&str] = &["Custom", "30 fps VBR", "Detail 15 fps CBR", "Low bandwidth"];
+
 const BASE: &[Setting] = &[
     number(
         "mic_volume",
@@ -384,6 +434,13 @@ const BASE: &[Setting] = &[
         (1, 20),
         Some("%"),
         2,
+    ),
+    select(
+        PROFILE_KEY,
+        "Main profile",
+        Group::MainStream,
+        PROFILE_NAMES,
+        0,
     ),
     number(
         "main_bitrate",
@@ -905,6 +962,7 @@ impl Settings {
             ] {
                 s.set_shown(k, v);
             }
+            s.set_shown(PROFILE_KEY, s.matching_profile());
         }
         s
     }
@@ -914,6 +972,21 @@ impl Settings {
         if spec(key).is_some_and(|s| s.spec.valid(v)) {
             self.set(key, v);
         }
+    }
+
+    /// The select index of the profile these settings match: the first whose every setting is in force, else 0
+    /// ("Custom").
+    pub fn matching_profile(&self) -> i32 {
+        PROFILES
+            .iter()
+            .position(|p| {
+                p.set.iter().all(|(k, text)| {
+                    spec(k)
+                        .and_then(|s| s.parse(text).ok())
+                        .is_some_and(|v| self.get(k) == Some(v))
+                })
+            })
+            .map_or(0, |i| i as i32 + 1)
     }
 
     /// Rules between fields: hysteresis of the IR thresholds, start speed within the speed.
@@ -1070,6 +1143,14 @@ impl<D: Disk> Store<D> {
                 });
             }
         }
+        // The select holds what the settings match, whatever an older file or a hand edit said.
+        let matching = settings.matching_profile();
+        if settings.get(PROFILE_KEY) != Some(matching)
+            && let Some(select) = spec(PROFILE_KEY)
+        {
+            let _ = values.observe(select.spec.slot, matching);
+            settings.set(PROFILE_KEY, matching);
+        }
         let store = Self {
             values,
             settings,
@@ -1116,6 +1197,9 @@ impl<D: Disk> Store<D> {
         if self.settings.get(spec.spec.key) == Some(value) {
             return Ok(None);
         }
+        if spec.spec.key == PROFILE_KEY {
+            return self.apply_profile(spec, value, now);
+        }
         let mut next = self.settings.clone();
         next.set(spec.spec.key, value);
         if let Err((a, b)) = next.coherent() {
@@ -1123,7 +1207,57 @@ impl<D: Disk> Store<D> {
         }
         self.values.put(spec.spec.slot, value, now)?;
         self.settings = next;
+        self.follow_profile(now)?;
         Ok(Some(Change { spec, value }))
+    }
+
+    /// Puts every setting of profile `value` in force together, or none of them. "Custom" is not a bundle: it
+    /// changes nothing (the select shows it by itself once a setting leaves its profile).
+    fn apply_profile(
+        &mut self,
+        spec: &'static Setting,
+        value: i32,
+        now: Duration,
+    ) -> Result<Option<Change>, Rejected> {
+        let Some(profile) = usize::try_from(value - 1)
+            .ok()
+            .and_then(|i| PROFILES.get(i))
+        else {
+            return Ok(None);
+        };
+        let mut next = self.settings.clone();
+        let mut members = Vec::new();
+        for (key, text) in profile.set {
+            let member = crate::settings::spec(key)
+                .ok_or_else(|| Rejected(format!("profile {}: no setting {key}", profile.name)))?;
+            let v = member.spec.parse(text)?;
+            next.set(key, v);
+            members.push((member, v));
+        }
+        if let Err((a, b)) = next.coherent() {
+            return Err(Rejected(format!("{a} must stay consistent with {b}")));
+        }
+        // The members are valid together; written one by one they would pass through states that are not.
+        for (member, v) in members {
+            if self.settings.get(member.spec.key) != Some(v) {
+                self.values.put(member.spec.slot, v, now)?;
+            }
+        }
+        self.settings = next;
+        self.follow_profile(now)?;
+        Ok(Some(Change { spec, value }))
+    }
+
+    /// Keeps the stored profile select equal to the profile the settings match.
+    fn follow_profile(&mut self, now: Duration) -> Result<(), Rejected> {
+        let matching = self.settings.matching_profile();
+        if self.settings.get(PROFILE_KEY) != Some(matching)
+            && let Some(select) = crate::settings::spec(PROFILE_KEY)
+        {
+            self.values.put(select.spec.slot, matching, now)?;
+            self.settings.set(PROFILE_KEY, matching);
+        }
+        Ok(())
     }
 
     /// Takes the main stream the media thread reports it runs (after a refusal or a revert) as the

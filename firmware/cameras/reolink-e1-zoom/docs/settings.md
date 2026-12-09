@@ -41,6 +41,7 @@ this table identical to the code).
 | `af_watch_drop` | Autofocus watchdog drop | Lens | number | 20…90 % | 60 | live |
 | `af_move_drop` | Autofocus move drop | Lens | number | 50…99 % | 80 | live |
 | `af_climb_drop` | Autofocus climb drop | Lens | number | 1…20 % | 2 | live |
+| `main_profile` | Main profile | Main stream | select | Custom, 30 fps VBR, Detail 15 fps CBR, Low bandwidth | Custom | main path restart (≤ 2 s) |
 | `main_bitrate` | Main bitrate | Main stream | number | 256…8192 kbps | 6144 | main path restart (≤ 2 s) |
 | `main_resolution` | Main resolution | Main stream | select | 2592x1944, 1920x1440, 1280x960 | 2592x1944 | main path restart (≤ 2 s) |
 | `main_fps` | Main frame rate | Main stream | number | 5…30 fps | 30 | main path restart (≤ 2 s) |
@@ -78,6 +79,25 @@ this table identical to the code).
 
 Cross-field rules: `ir_to_night` > `ir_to_day`; `ptz_start_speed` ≤ `ptz_speed`. A change that breaks
 them is rejected; a file that breaks them loads both fields' defaults.
+
+## Main profiles (`main_profile`)
+
+A profile is a named bundle of main stream settings chosen as one, for switching between ways of running the camera
+without setting five things by hand. Choosing one puts all its settings in force together (or none, if they break a
+rule between fields) and restarts the main path once (≤ 2 s). Only the bundle's own settings count: the rest stay as
+they are, so changing, say, the adaptive quantisation strength leaves the profile alone, while changing the bitrate
+makes the select read **Custom**. The select is never stored independently of the settings: it is worked out from them
+at every load and change, and choosing **Custom** itself changes nothing.
+
+| Profile | Size | Frame rate | Codec | Rate control | Bitrate |
+|---|---|---|---|---|---|
+| 30 fps VBR | 2592x1944 | 30 | H.265 | VBR | 1500 kbps |
+| Detail 15 fps CBR | 2592x1944 | 15 | H.265 | CBR | 4500 kbps |
+| Low bandwidth | 1280x960 | 15 | H.265 | VBR | 800 kbps |
+
+These are starting points: the first is the setting in use on the test camera, the second is the detail knee measured
+below, the third has not been measured. Profiles hold live settings only. What needs a restart of the graph (3D noise
+reduction, and later two-frame HDR and lens correction) is not part of one yet.
 
 ## Main codec and first-run size (`main_codec`)
 

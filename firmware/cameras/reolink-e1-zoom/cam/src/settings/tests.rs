@@ -508,3 +508,90 @@ fn main_stream_settings_can_be_tried_on_top_of_the_loaded_ones() {
         "the minimum may not pass the maximum"
     );
 }
+
+#[test]
+fn profile_names_follow_the_profile_table_and_every_member_is_a_valid_main_stream_setting() {
+    assert_eq!(PROFILE_NAMES[0], "Custom");
+    assert_eq!(PROFILE_NAMES.len(), PROFILES.len() + 1);
+    for (p, name) in PROFILES.iter().zip(&PROFILE_NAMES[1..]) {
+        assert_eq!(p.name, *name);
+        for (key, text) in p.set {
+            let s = spec(key).unwrap_or_else(|| panic!("{}: no setting {key}", p.name));
+            assert_eq!(
+                s.group,
+                Group::MainStream,
+                "{}: {key} is applied live",
+                p.name
+            );
+            assert_ne!(*key, PROFILE_KEY);
+            s.parse(text)
+                .unwrap_or_else(|e| panic!("{}: {key}={text}: {e}", p.name));
+        }
+    }
+    // No two profiles are the same bundle: the select could not tell them apart.
+    for (i, a) in PROFILES.iter().enumerate() {
+        for b in &PROFILES[i + 1..] {
+            assert_ne!(a.set, b.set);
+        }
+    }
+}
+
+#[test]
+fn choosing_a_profile_puts_all_its_settings_in_force_and_a_hand_edit_leaves_it() {
+    let (mut s, _) = store(None);
+    assert_eq!(
+        s.settings().get(PROFILE_KEY),
+        Some(0),
+        "the defaults match no profile"
+    );
+    let c = s.set(PROFILE_KEY, "30 fps VBR", secs(1)).unwrap().unwrap();
+    assert_eq!((c.spec.spec.key, c.value), (PROFILE_KEY, 1));
+    let m = s.settings().main_stream();
+    assert_eq!(
+        (m.dim.w, m.fps, m.bitrate_bps, m.codec),
+        (2592, 30, 1_500_000, hdal::enc::Codec::H265)
+    );
+    assert_eq!(s.settings().get("main_rate_mode"), Some(1));
+    assert_eq!(s.set(PROFILE_KEY, "30 fps VBR", secs(1)).unwrap(), None);
+    // A setting outside the bundle changes nothing about the profile.
+    s.set("main_aq_strength", "5", secs(2)).unwrap();
+    assert_eq!(s.settings().get(PROFILE_KEY), Some(1));
+    // One inside it does.
+    s.set("main_bitrate", "2000", secs(3)).unwrap();
+    assert_eq!(s.settings().get(PROFILE_KEY), Some(0));
+    // And putting it back is the profile again.
+    s.set("main_bitrate", "1500", secs(4)).unwrap();
+    assert_eq!(s.settings().get(PROFILE_KEY), Some(1));
+    s.set(PROFILE_KEY, "Low bandwidth", secs(5)).unwrap();
+    let m = s.settings().main_stream();
+    assert_eq!((m.dim.w, m.fps, m.bitrate_bps), (1280, 15, 800_000));
+}
+
+#[test]
+fn custom_is_not_a_bundle_and_the_profile_is_saved_and_reloaded_matching_the_settings() {
+    let (mut s, _) = store(None);
+    s.set(PROFILE_KEY, "Detail 15 fps CBR", secs(1)).unwrap();
+    assert_eq!(s.set(PROFILE_KEY, "Custom", secs(2)).unwrap(), None);
+    assert_eq!(
+        s.settings().main_stream().fps,
+        15,
+        "Custom leaves the settings alone"
+    );
+    s.flush().unwrap();
+    let file = s.disk().file.clone().unwrap();
+    assert!(
+        file.contains("main_profile = \"Detail 15 fps CBR\""),
+        "{file}"
+    );
+    // A file edited by hand so that the select disagrees with the settings: the settings win.
+    let edited = file.replace("main_fps = 15", "main_fps = 25");
+    let (s2, _) = store(Some(&edited));
+    assert_eq!(s2.settings().get(PROFILE_KEY), Some(0));
+    // The media thread reporting a refused main stream moves the select with it.
+    let (mut s3, _) = store(None);
+    s3.set(PROFILE_KEY, "Low bandwidth", secs(1)).unwrap();
+    let mut m = s3.settings().main_stream();
+    m.fps = 10;
+    s3.adopt_main(&m, secs(2));
+    assert_eq!(s3.settings().get(PROFILE_KEY), Some(0));
+}
