@@ -1,0 +1,77 @@
+# Wide dynamic range and lens correction
+
+What the stock firmware (4417) does about brightness range and lens distortion on this camera, from its files and from
+`/proc` on a camera running the vendor stack. Tags as in [README.md](README.md#evidence-tags); **[F]** here means read
+from a file in the stock image (strings, the ISP tuning files, the kernel modules' tables), **[V]** read from a running
+camera. Nothing on this page has been written to a camera yet.
+
+## Wide dynamic range
+
+Two different things carry the name.
+
+- **WDR, single exposure (on in stock) [V].** The ISP maps the 12-bit linear picture to 8 bits with a local tone curve
+  that lifts shadows and holds highlights. `/proc/hdal/vendor/isp/info` on the stock stack: `PROC func.(h): C` (AF 0x4 and
+  WDR 0x8), `WDR valid: 1`; `/proc/hdal/vendor/iq/info`: `WDR 1`, `DRlevel 76` (the scene's measured range, 0 in a
+  bright scene), sensor type `LINEAR`. The curve is the `[WDR]` block of the tuning file the stock picks for this lens,
+  `/usr/os05a10_yt3005_day.cfg` (and `_night`, `_night1`, `_led_day`) [F]: `enable=1`, a 32-point `lut`, `contrast`,
+  gain limits 3 to 5, and 16 per-brightness `[WDR_n]` blocks (`level`, `strength_min`, `strength_max`) under a global
+  `[WDR_M] strength=128`. The 128 matches `DRCTargetCur` in `0_isp.cfg`, the stock "DRC" control [I]; the daemon already
+  gets the same function mask as stock (`vprc` func `03830000`).
+- **SHDR, two exposures merged (off) [V].** `SHDR valid: 0`, videocap `SHDR 0`. The `[SHDR]` block exists in the tuning
+  files (`fusion_ev_ratio`, knees and ranges, `nrs_*` noise handling), and the stock `device` has the code for it: it
+  toggles `HD_VIDEOCAP_FUNC_SHDR`, sets `VENDOR_VIDEOCAP_PARAM_BUILTIN_HDR`, loads an `_hdr` tuning file, and switches
+  with the flag files `/mnt/tmp/enable_hdr`, `disable_hdr` and `builtin_hdr` [F]. But this model's `dvr.xml` says
+  `support_isp_hdr="0"` and `support_hdr_auto_mode="0"`, and the list of per-sensor `_hdr` files in `device` has none for
+  the OS05A10. A tuning file `isp_os05a10_0_hdr.cfg` does ship in `/mnt/src/isp` (stronger 2D filter floor, a darker AE
+  curve node, 3DNR/NR tweaks), unused by the stock UI.
+
+The sensor driver (`nvt_sen_os05a10.ko`) has seven modes [F, table read from `.data`]:
+
+| Sensor frame | Output | fps | bits | Mode type |
+|---|---|---|---|---|
+| 2592×1946 | 2592×1944 | 60 | 10 | 1 |
+| 2592×1946 | 2592×1456 (16:9) | 60 | 10 | 1 |
+| 2592×1946 | 2560×1920 (what stock uses) | 30 | 12 | 1 |
+| 2592×1946 | 2592×1944 | 15 | 12 | 1 |
+| 2688×1946 | 2592×1944 | 30 | 10 | 2 |
+| 2688×1946 | 2592×1456 | 30 | 10 | 2 |
+
+The two wider 30 fps 10-bit modes (type 2) look like the sensor's built-in HDR, and match the stock's "builtin HDR"
+code path [I]; the type values are not decoded against a header. Nothing here proves the sensor combines two exposures
+in them, that the ISP then accepts the result, or that it fits the memory budget. Also note the ISP's own check: only two
+of SHDR (or WDR), AF and ETH can be on in the capture block at once (a string in `libhdal.so`), so the autofocus the
+daemon needs limits what can be added.
+
+**The daemon does not run the stock's sensor mode [V].** Stock captures `2560x1920 RAW12` (the 12-bit 30 fps linear
+mode) and the ISP reports `PROC func.(h): C`. The daemon asks for `2592x1944` with `sen_mode` AUTO and gets `RAW10` (`vcap/info`
+and `vprc/info`); the only 30 fps 10-bit modes in the table are the type 2 ones, so that is the mode it is in [I]. Its ISP
+reports `PROC func.(h): 20C`, the same plus the geometric-correction bit (0x200), while the `vprc` function mask is the
+same `03830000` as stock's. Why the bit is set, and whether the 10-bit mode is the sensor's built-in HDR or a plain
+10-bit readout, is not known. It is the first thing to settle before touching HDR: 12-bit linear holds more shadow detail
+than 10-bit before the tone curve, so the mode may matter more than any WDR setting.
+
+What can be set: `IQT_ITEM_WDR_PARAM` is IQ item 45 (744 bytes, the layout of the `[WDR]` block; the daemon's allowlist
+does not carry it yet), `IQT_ITEM_SHDR_PARAM` and `SHDR_MODE`, `SHDR_TONE_LV` (21), and `IQT_ITEM_DR_LEVEL`. The sizes come
+from the table at `nvt_iq.ko .data + 0x5a24`, names from `nvt_isp.ko`.
+
+## Lens distortion
+
+The optical barrel distortion at wide is real ([position3d.md](position3d.md)). The stock firmware does not correct it
+in this camera:
+
+- The tuning file carries a hardware geometry block, `[LDC]`: `geo_enable=1`, `geo_center_x/y=500` (of 1000), `geo_fov_gain
+  =1024` (1.0), a 65-point radial gain LUT `geo_lut_g`, `geo_r_lut_gain`/`geo_b_lut_gain=4096` (colour fringing gains) and
+  an optional 2D table. **All 65 LUT entries are 65535 (unity) [F]**, identical in the four day and night files, and the
+  2D table is off (`lut_2d_enable=0`). Enabled but identity: nothing is bent.
+- The generic `/mnt/src/isp/isp_os05a10_0.cfg` has `geo_enable=0`, and the ISP's separate geometric-correction function
+  bit (`GDC`, 0x200) is not in the stock stack's `PROC func.(h)` (C) [V].
+- The only distortion model in the firmware is `distortionk1`, `distortionk2` and `focal-length` in `device`, used for
+  the 3D tracking and the 3D position box ([position3d.md](position3d.md)): it moves the *drawn box*, not the picture.
+- The stock processes 2560×1920 (a 16-pixel crop each side of the sensor frame, the 12-bit 30 fps mode), the daemon
+  2592×1944.
+
+So correcting the picture would be new: `IQT_ITEM_LDC_PARAM` is item 43, 17192 bytes (the `[LDC]` fields, about 290 bytes,
+then the 65×65 2D table, 16900 bytes; larger than the 4 KiB buffer the daemon's ISP calls use, so it needs its own safe
+entry point). The 65-point radial LUT is a gain per radius from the centre, which suits a barrel correction (the fit in
+`fit_lens.py` already gives a radial profile). The correction itself costs no CPU, but it crops or stretches the field of
+view to hide the edge, and whether it works with 3D noise reduction and the 3-block memory budget has not been tried.
