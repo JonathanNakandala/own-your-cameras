@@ -7,7 +7,7 @@ use super::{CliError, OnHdal, Ownership, on_hdal};
 use crate::ownership::Resource;
 use crate::runtime::valid_attempt;
 
-pub const USAGE: &str = "usage: cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]... [--set SECONDS:KEY=VALUE[,KEY=VALUE]...]...";
+pub const USAGE: &str = "usage: cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]... [--set SECONDS:KEY=VALUE[,KEY=VALUE]...]... [--goto SECONDS:PRESET]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -22,6 +22,9 @@ pub struct Diagnostic {
     /// The same with the settings' own keys: `--set 60:main_rate_mode=VBR,main_bitrate=2000` applies them to the
     /// settings the run started with, so every main-stream setting can be tried without a broker.
     pub sets: Vec<(u64, Vec<(String, String)>)>,
+    /// `--goto 20:Default`: go to the saved preset (the view the camera really watches) that many seconds after the
+    /// run starts, once the motion owner is up.
+    pub goto: Option<(u64, String)>,
 }
 
 /// `SECONDS:key=value[,key=value...]`.
@@ -184,6 +187,7 @@ pub fn parse(args: &[String]) -> Result<Serve, CliError> {
                 config_required: false,
                 retunes: Vec::new(),
                 sets: Vec::new(),
+                goto: None,
             };
             while let Some(a) = it.next() {
                 if a == "--no-auth" {
@@ -201,6 +205,10 @@ pub fn parse(args: &[String]) -> Result<Serve, CliError> {
                     }
                     "--retune" => d.retunes.push(parse_retune(v).ok_or_else(usage)?),
                     "--set" => d.sets.push(parse_set(v).ok_or_else(usage)?),
+                    "--goto" => {
+                        let (at, name) = v.split_once(':').ok_or_else(usage)?;
+                        d.goto = Some((at.parse().map_err(|_| usage())?, name.to_string()));
+                    }
                     _ => return Err(usage()),
                 }
             }
@@ -395,6 +403,31 @@ pub fn diagnostic_with<
         }
         _ => None,
     };
+    if let Some((at, name)) = d.goto.clone() {
+        let motion = Arc::clone(&motion);
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            while started.elapsed() < std::time::Duration::from_secs(at) {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            // The motion owner starts with the hardware thread: ask until it answers.
+            for _ in 0..120 {
+                match motion.submit(crate::mqtt::Command::Preset(name.clone())) {
+                    Ok(()) => {
+                        eprintln!("diagnostic: going to preset {name}");
+                        return;
+                    }
+                    Err(e) => {
+                        if started.elapsed() > std::time::Duration::from_secs(at + 60) {
+                            eprintln!("diagnostic: preset {name}: {e}");
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                }
+            }
+        });
+    }
     let mut mqtt_motion = Some(Arc::clone(&motion));
     let counters = std::sync::Arc::new(crate::telemetry::StreamCounters::default());
     let mut telemetry = Some(crate::runtime::production::telemetry_task(

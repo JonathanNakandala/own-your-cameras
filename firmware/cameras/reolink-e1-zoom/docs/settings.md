@@ -47,10 +47,9 @@ this table identical to the code).
 | `main_codec` | Main codec | Main stream | select | H.264, H.265 | H.265 | main path restart (≤ 2 s) |
 | `main_gdr` | Main gradual refresh | Main stream | switch | ON/OFF | OFF | main path restart (≤ 2 s) |
 | `main_slice_split` | Main slice split | Main stream | switch | ON/OFF | ON | main path restart (≤ 2 s) |
-| `main_rate_mode` | Main rate control | Main stream | select | CBR, VBR, EVBR, Fixed QP | CBR | main path restart (≤ 2 s) |
+| `main_rate_mode` | Main rate control | Main stream | select | CBR, VBR, EVBR | CBR | main path restart (≤ 2 s) |
 | `main_qp_min` | Main quantiser minimum | Main stream | number | 0…51 | 10 | main path restart (≤ 2 s) |
 | `main_qp_max` | Main quantiser maximum | Main stream | number | 0…51 | 45 | main path restart (≤ 2 s) |
-| `main_fixed_qp` | Main fixed quantiser | Main stream | number | 0…51 | 30 | main path restart (≤ 2 s) |
 | `main_static_time` | Main still-picture hold | Main stream | number | 0…20 s | 4 | main path restart (≤ 2 s) |
 | `main_ip_weight` | Main key frame weight | Main stream | number | -100…100 % | 0 | main path restart (≤ 2 s) |
 | `main_motion_aq` | Main motion quantiser shift | Main stream | number | -15…15 | 0 | main path restart (≤ 2 s) |
