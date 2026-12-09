@@ -33,6 +33,8 @@ pub struct PipelineConfig {
     /// pool of identical blocks cannot serve it: the raw capture frames and the compressed reference frames
     /// would take every block and leave none for the sub stream and the snapshots.
     pub denoise_pools: Vec<MemPool>,
+    /// Experiment only (`CAM_DIAG_POOL`): the pools of the plain graph, when not empty, in place of the one capture pool.
+    pub plain_pools: Vec<MemPool>,
 }
 
 /// Main-stream parameters that may change while the graph runs. The GOP follows the frame rate (one
@@ -284,6 +286,7 @@ impl PipelineConfig {
             ],
             snapshot: Some(MAIN_SIZES[2]),
             denoise_pools: denoise_pools(),
+            plain_pools: Vec::new(),
         }
     }
 }
@@ -416,7 +419,13 @@ impl Graph {
             }
         }
         let single = [cfg.cap.pool];
-        let pools: &[MemPool] = if denoise { &cfg.denoise_pools } else { &single };
+        let pools: &[MemPool] = if denoise {
+            &cfg.denoise_pools
+        } else if !cfg.plain_pools.is_empty() {
+            &cfg.plain_pools
+        } else {
+            &single
+        };
         step!(hw.common_init());
         self.common = true;
         step!(hw.common_mem_init(pools));

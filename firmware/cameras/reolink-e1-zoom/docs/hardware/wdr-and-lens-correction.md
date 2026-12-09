@@ -109,13 +109,36 @@ capture pool. What each attempt showed [V], in order:
 - Each two-plane input frame is about two raw frames, so the daemon's 4 x 7.2 MiB pool is too small. With 3 x 13 MB the
   encoder cannot allocate (`nvtmpp_heap_malloc` wanted 12.1 MB, 10.4 MB free): the 47.5 MiB area does not hold the HDR
   input, the processor's three outputs and a 1920x1440 encoder together.
-- With 2 x 13 MB, and with the 2592x1456 mode (3 x 9.5 MB), everything starts but **the processor's outputs never run**:
-  each output gets a buffer (`NEW`) and then drops or warns, `PROC` and `PUSH` stay 0, and `hd_videoenc_recv` times out
-  (`-110`). Nothing in the kernel log says why. Not yet tried: the `[SHDR]` tuning block's fusion parameters, the
-  processor pipe mode, and a smaller stream set to free memory.
+- With 2 x 13 MB, and with the 2592x1456 mode (3 x 9.5 MB), everything starts but the processor's outputs never run: each
+  output gets a buffer request and `hd_videoenc_recv` times out (`-110`). The kernel's own counters say why
+  (`/proc/kflow_ctl_ipp/info`, below): the IPP engine runs every frame pair (26 ms a job), but `new_failed` counts every
+  output path's buffer request, and the out-buffer callback log shows `buf_addr 0x00000000`. The processor takes its
+  output buffers from the same pool as the capture's raw frames; two blocks held by the two-plane input leave nothing.
+- **With separate pools it works.** `CAM_DIAG_POOL=13000000,2:1900000,4` (raw blocks, then output blocks) and a 1280x960
+  main stream: the HDR picture comes out (H.265, a real fused frame; 7.5 fps there, the four small output blocks being
+  shared by three outputs and the encoder).
+- **Compressed raw (NRX) works with it.** `0xf20c0000` (`NRX12_SHDR2`) with capture function `1000`: the capture accepts it
+  (`HD_RESULT -35` was only the old single-exposure setup) and the processor takes it (`in_fmt 0xf20c0101`; the module's
+  string "SHDR not support NRX format for input0" is another case). The decoder reads 50 % (`Decode Rate 50`): the planes
+  are 4.2 MB apart, against 6.7 MB for plain `RAW10_SHDR2`, so a two-frame input is about 8.4 MB, not 13.3 MB (37 % less).
+- **The real configuration runs:** `--sensor auto,0xf20c0000,1000` with `CAM_DIAG_POOL=8600000,2:4200000,3:1900000,2` and
+  the daemon's 1920x1440 H.265 main at 15 fps: 15.02 fps for 25 s, longest gap 67 ms, 6.0 Mbit/s at CBR 6000, the sub stream
+  and JPEG path running. 33.6 MB of pools.
+- **What the picture shows** (the same night scene, linear single exposure against fused HDR): the fused frame shows more
+  through the window glass (railings, structures behind it) and lifts shadows (pixels at or below 8: 2.9 % against 3.7 %); its
+  95th percentile is lower (156 against 196), so the bright end is compressed harder. Nothing clips in either, so the
+  highlight gain is untested: a scene with a bare lamp in view is needed (the lamp recording of `sensor_dbg4` was a
+  different framing, so it is not a comparison).
 
-So the capture side of HDR works from `libhdal`; the unfinished part is the processor's fusion stage. The production
-daemon is unchanged.
+Kernel debug interfaces that made the diagnosis possible [V]: `/proc/kflow_ctl_ipp/info` (per handle: `ctl_snd`/`ctl_end`
+jobs, `new`/`push`/`new_failed` per output path, the engine stages with their input formats, `func_en` with `SHDR 1`),
+`echo r dump_t > /proc/kflow_ctl_ipp/cmd` (a per-job timestamp table), `dump_hdl_all`, `dump_jobcfg`, and `echo r dump >
+/proc/kdrv_{ife,ipe,dce,ime}/cmd` for each engine's configuration. The harness' `sensor_run.sh` collects them into `ipp.txt`.
+
+Still to do for production use: a daemon graph with the separate pools and the HDR capture; the `[SHDR]` fusion tuning
+(`IQT_ITEM_SHDR_PARAM`); the frame-rate cost (the sensor delivers two exposures per picture, so the picture rate is half the
+sensor's: 15 pictures a second at the 30 fps mode); and the interplay with autofocus (all three of SHDR, AF and ETH are
+refused; SHDR with AF worked here).
 
 ## Lens distortion
 
@@ -138,3 +161,34 @@ then the 65×65 2D table, 16900 bytes; larger than the 4 KiB buffer the daemon's
 entry point). The 65-point radial LUT is a gain per radius from the centre, which suits a barrel correction (the fit in
 `fit_lens.py` already gives a radial profile). The correction itself costs no CPU, but it crops or stretches the field of
 view to hide the edge, and whether it works with 3D noise reduction and the 3-block memory budget has not been tried.
+
+### What the hardware can do (opennovatek headers, `kdrv_dce.h`, and `kflow_videoprocess.ko` strings)
+
+The geometric correction is the DCE (distortion correction engine) in the processor's pipeline, between the raw input and the
+colour pipeline; the ISP drives it from the IQ item `LDC_PARAM` (43) [D]. It offers three things:
+
+- **1D radial lens correction (`KDRV_DCE_DC`)**: `geo_lut_g[65]` (a 65-point gain table along the radius), `geo_dist_x` and
+  `geo_dist_y` (the input distance factors), and a centre point (`KDRV_DCE_GDC_CENTER_INFO`, in pixels). It is what a
+  barrel/fisheye lens needs, and 65 numbers are enough to describe a radial polynomial.
+- **Chromatic aberration correction (`KDRV_DCE_CAC`)**: red and blue 65-point tables of signed offsets, with a gain each.
+- **2D LUT warp (`KDRV_DCE_2DLUT_PARAM`)**: any warp as a grid of target coordinates, 65x65, 33x33, 17x17 or 9x9 (4225 words
+  at most) with `lut_2d_y_dist_off`; this is the table the stock IQ file carries and that the stock identity table fills.
+- **`KDRV_DCE_FOV_PARAM`**: `fov_gain` (1024 is 1x) scales the corrected picture down to keep the content that straightening
+  would push out of frame, and `fov_bnd_sel` chooses how pixels from outside the sensor are filled (the edge pixel, or a fixed colour).
+
+Which of them runs depends on the **stripe level** the processor starts with, printed in the kernel log at `hd_videoproc_init`:
+
+| Level | Cut width | GDC (1D) | 2D LUT | Low delay | Seen |
+|---|---|---|---|---|---|
+| LV1 | 1280 | on | off after the cut | slow | the daemon's graph (log: `stripe LV1 = cut w>1280, GDC = on`) |
+| LV2 | 2048 | off | off after the cut | fast | the vendor stack (a CNN graph forces LV2: `CNN on => stripe LV1, force to LV2!`) |
+| LV3 | 2688 | off | works at 2592 wide (no cut) | middle | not seen |
+| LV4 | 720 | on | off after the cut | not allowed | not seen |
+
+The module's own rule: "CTL_IPP_FUNC_GDC must enable with cnn sram enable". So in the daemon's graph the **1D radial correction
+and CAC are available now** (the width is cut, but GDC stays on) and the 2D LUT is not; the stock firmware runs at LV2 where
+neither works at 2592, which is consistent with its identity table. How the level is selected is not in any header, parameter
+or module option (`/sys/module/kflow_videoprocess/parameters` has only debug levels): it is a choice in `hd_videoproc_init`'s
+path. A radial correction therefore needs no new graph: it is the IQ `LDC_PARAM` item with a `geo_lut_g` table and
+the centre, plus `fov_gain` to keep the frame; the cost is a smaller field of view and the DCE's bandwidth.
+Not tested: writing a non-identity `LDC_PARAM` to see the picture change.

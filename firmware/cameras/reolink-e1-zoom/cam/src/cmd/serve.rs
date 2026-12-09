@@ -420,17 +420,20 @@ pub fn diagnostic_with<
         if let Some(dim) = dim {
             media_config.cap.dim = dim;
         }
-        // Experiment: `CAM_DIAG_POOL=BYTES,COUNT` sizes the capture pool (two-frame HDR frames are larger).
-        if let Some((size, count)) = std::env::var("CAM_DIAG_POOL")
-            .ok()
-            .and_then(|v| v.split_once(',').map(|(a, b)| (a.to_string(), b.to_string())))
-            .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
-        {
-            media_config.cap.pool = hdal::MemPool {
-                blk_size: size,
-                blk_cnt: count,
-            };
-        }
+        // Experiment: `CAM_DIAG_POOL=BYTES,COUNT[:BYTES,COUNT...]` sets the pools of the plain graph (two-frame HDR frames
+        // are larger than the processor's outputs, so they want their own pool).
+        let pools: Vec<hdal::MemPool> = std::env::var("CAM_DIAG_POOL")
+            .unwrap_or_default()
+            .split(':')
+            .filter_map(|p| {
+                let (a, b) = p.split_once(',')?;
+                Some(hdal::MemPool {
+                    blk_size: a.parse().ok()?,
+                    blk_cnt: b.parse().ok()?,
+                })
+            })
+            .collect();
+        media_config.plain_pools = pools;
     }
     let mut plan = d.retunes.clone();
     for (at, pairs) in &d.sets {
