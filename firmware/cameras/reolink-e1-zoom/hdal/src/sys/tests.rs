@@ -392,6 +392,7 @@ fn mapped_encoder_cannot_be_reconfigured_until_its_mapping_is_closed() {
         src_fps: None,
         gdr: None,
         slice_rows: None,
+        tuning: crate::enc::Tuning::default(),
     };
     let before = DRIVER.with_borrow(|d| d.calls.len());
     assert!(sys.videoenc_configure(path, &spec, &spec).is_err());

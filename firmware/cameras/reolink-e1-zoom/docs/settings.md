@@ -47,6 +47,24 @@ this table identical to the code).
 | `main_codec` | Main codec | Main stream | select | H.264, H.265 | H.265 | main path restart (≤ 2 s) |
 | `main_gdr` | Main gradual refresh | Main stream | switch | ON/OFF | OFF | main path restart (≤ 2 s) |
 | `main_slice_split` | Main slice split | Main stream | switch | ON/OFF | ON | main path restart (≤ 2 s) |
+| `main_rate_mode` | Main rate control | Main stream | select | CBR, VBR, EVBR, Fixed QP | CBR | main path restart (≤ 2 s) |
+| `main_qp_min` | Main quantiser minimum | Main stream | number | 0…51 | 10 | main path restart (≤ 2 s) |
+| `main_qp_max` | Main quantiser maximum | Main stream | number | 0…51 | 45 | main path restart (≤ 2 s) |
+| `main_fixed_qp` | Main fixed quantiser | Main stream | number | 0…51 | 30 | main path restart (≤ 2 s) |
+| `main_static_time` | Main still-picture hold | Main stream | number | 0…20 s | 4 | main path restart (≤ 2 s) |
+| `main_ip_weight` | Main key frame weight | Main stream | number | -100…100 % | 0 | main path restart (≤ 2 s) |
+| `main_motion_aq` | Main motion quantiser shift | Main stream | number | -15…15 | 0 | main path restart (≤ 2 s) |
+| `main_vbr_change` | Main VBR follow speed | Main stream | number | 0…100 | 50 | main path restart (≤ 2 s) |
+| `main_still_frames` | Main EVBR still frames | Main stream | number | 1…4096 | 30 | main path restart (≤ 2 s) |
+| `main_motion_ratio` | Main EVBR motion threshold | Main stream | number | 1…100 % | 50 | main path restart (≤ 2 s) |
+| `main_still_qp` | Main EVBR still quantiser | Main stream | number | 0…51 | 30 | main path restart (≤ 2 s) |
+| `main_aq` | Main adaptive quantisation | Main stream | switch | ON/OFF | ON | main path restart (≤ 2 s) |
+| `main_aq_strength` | Main adaptive quantisation strength | Main stream | number | 1…8 | 3 | main path restart (≤ 2 s) |
+| `main_aq_range` | Main adaptive quantisation range | Main stream | number | 0…8 | 8 | main path restart (≤ 2 s) |
+| `main_row_rc` | Main row rate control | Main stream | switch | ON/OFF | ON | main path restart (≤ 2 s) |
+| `main_deblock_idc` | Main deblocking filter | Main stream | number | 0…6 | 0 | main path restart (≤ 2 s) |
+| `main_deblock_alpha` | Main deblocking alpha | Main stream | number | -12…12 | 0 | main path restart (≤ 2 s) |
+| `main_deblock_beta` | Main deblocking beta | Main stream | number | -12…12 | 0 | main path restart (≤ 2 s) |
 | `isp_3dnr` | 3D noise reduction | Picture | switch | ON/OFF | ON | after reboot |
 | `isp_brightness` | Brightness | Picture | number | 0…200 | stock `0_isp.cfg` `brightness` (else 100) | live, with readback |
 | `isp_contrast` | Contrast | Picture | number | 0…200 | stock `0_isp.cfg` `contrast` (else 100) | live, with readback |

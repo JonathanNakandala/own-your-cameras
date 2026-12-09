@@ -7,7 +7,7 @@ use super::{CliError, OnHdal, Ownership, on_hdal};
 use crate::ownership::Resource;
 use crate::runtime::valid_attempt;
 
-pub const USAGE: &str = "usage: cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]...";
+pub const USAGE: &str = "usage: cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]... [--set SECONDS:KEY=VALUE[,KEY=VALUE]...]...";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -19,6 +19,22 @@ pub struct Diagnostic {
     /// Main-stream changes the run asks for itself, at these seconds after it starts (a RAM-only way to try live
     /// changes on a camera without a broker): `--retune 60:2592x1944@10@4096`.
     pub retunes: Vec<(u64, crate::pipeline::MainStream)>,
+    /// The same with the settings' own keys: `--set 60:main_rate_mode=VBR,main_bitrate=2000` applies them to the
+    /// settings the run started with, so every main-stream setting can be tried without a broker.
+    pub sets: Vec<(u64, Vec<(String, String)>)>,
+}
+
+/// `SECONDS:key=value[,key=value...]`.
+pub fn parse_set(text: &str) -> Option<(u64, Vec<(String, String)>)> {
+    let (at, rest) = text.split_once(':')?;
+    let pairs = rest
+        .split(',')
+        .map(|p| {
+            let (k, v) = p.split_once('=')?;
+            (!k.is_empty()).then(|| (k.to_string(), v.to_string()))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((at.parse().ok()?, pairs))
 }
 
 /// `SECONDS:WxH@FPS@KBPS`.
@@ -52,6 +68,7 @@ pub fn parse_retune(text: &str) -> Option<(u64, crate::pipeline::MainStream)> {
             bitrate_bps: kbps.parse::<u32>().ok()?.checked_mul(1000)?,
             gdr,
             slices,
+            tuning: hdal::enc::Tuning::default(),
         },
     ))
 }
@@ -59,6 +76,23 @@ pub fn parse_retune(text: &str) -> Option<(u64, crate::pipeline::MainStream)> {
 #[cfg(test)]
 mod retune_tests {
     use super::*;
+
+    #[test]
+    fn a_set_is_seconds_and_key_value_pairs() {
+        assert_eq!(
+            parse_set("60:main_rate_mode=VBR,main_bitrate=2000"),
+            Some((
+                60,
+                vec![
+                    ("main_rate_mode".into(), "VBR".into()),
+                    ("main_bitrate".into(), "2000".into())
+                ]
+            ))
+        );
+        for bad in ["", "60", "60:", "60:a", "x:a=1", "60:=1", "60:a=1,b"] {
+            assert_eq!(parse_set(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn a_retune_is_seconds_size_rate_and_bitrate() {
@@ -149,6 +183,7 @@ pub fn parse(args: &[String]) -> Result<Serve, CliError> {
                 config_path: "/mnt/para/cam.toml".into(),
                 config_required: false,
                 retunes: Vec::new(),
+                sets: Vec::new(),
             };
             while let Some(a) = it.next() {
                 if a == "--no-auth" {
@@ -165,6 +200,7 @@ pub fn parse(args: &[String]) -> Result<Serve, CliError> {
                         d.config_required = true;
                     }
                     "--retune" => d.retunes.push(parse_retune(v).ok_or_else(usage)?),
+                    "--set" => d.sets.push(parse_set(v).ok_or_else(usage)?),
                     _ => return Err(usage()),
                 }
             }
@@ -323,8 +359,18 @@ pub fn diagnostic_with<
         .as_ref()
         .map(|o| std::sync::Arc::clone(&o.media))
         .unwrap_or_default();
-    if !d.retunes.is_empty() {
-        let (media, plan) = (Arc::clone(&media_tuning), d.retunes.clone());
+    let mut plan = d.retunes.clone();
+    for (at, pairs) in &d.sets {
+        let base = owner.as_ref().map(|o| o.store.settings().clone());
+        match base.map(|b| b.main_stream_with(pairs)) {
+            Some(Ok(main)) => plan.push((*at, main)),
+            Some(Err(e)) => eprintln!("diagnostic: --set {at}: {e}; skipped"),
+            None => {}
+        }
+    }
+    plan.sort_by_key(|(at, _)| *at);
+    if !plan.is_empty() {
+        let media = Arc::clone(&media_tuning);
         let started = Instant::now();
         std::thread::spawn(move || {
             for (at, main) in plan {

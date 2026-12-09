@@ -50,6 +50,8 @@ pub struct MainStream {
     pub gdr: bool,
     /// Each frame cut into slices of [`SLICE_ROWS`] macroblock rows: a lost packet damages its slice only.
     pub slices: bool,
+    /// Rate control and picture quality of the encoder (constant bitrate and the driver's defaults unless set).
+    pub tuning: hdal::enc::Tuning,
 }
 
 /// Macroblock rows per slice with slice split on: 16 slices a frame at 2592x1944, 12 at 1920x1440, 8 at 1280x960.
@@ -104,6 +106,7 @@ impl MainStream {
             slice_rows: self
                 .slices
                 .then(|| (SLICE_ROWS * Codec::H264.row_px()).div_ceil(self.codec.row_px())),
+            tuning: self.tuning,
         }
     }
 
@@ -115,6 +118,7 @@ impl MainStream {
             fps: spec.fps,
             gdr: spec.gdr.is_some(),
             slices: spec.slice_rows.is_some(),
+            tuning: spec.tuning,
         }
     }
 }
@@ -244,6 +248,7 @@ impl PipelineConfig {
             src_fps: None,
             gdr: None,
             slice_rows: None,
+            tuning: hdal::enc::Tuning::default(),
         };
         let sub = EncSpec {
             codec: Codec::H264,
@@ -254,6 +259,7 @@ impl PipelineConfig {
             src_fps: None,
             gdr: None,
             slice_rows: None,
+            tuning: hdal::enc::Tuning::default(),
         };
         Self {
             cap,

@@ -1176,8 +1176,6 @@ const CODEC_TYPE_H265: h::_HD_VIDEO_CODEC = 2;
 const H265_MAIN_PROFILE: h::_HD_VIDEOENC_PROFILE = 1;
 const H265_LEVEL_5_1: h::_HD_VIDEOENC_LEVEL = 153;
 const H265_ENTROPY_MODE: h::_HD_VIDEOENC_CODING = 2;
-const STOCK_MAX_QP: u8 = 45;
-const STOCK_STATIC_TIME: u32 = 4;
 
 /// Input, codec and CBR rate control of one encoder path: everything but the path config, so a
 /// running path's mapped bitstream ring stays valid.
@@ -1326,30 +1324,163 @@ fn encoder_params(path: PathId, spec: &EncSpec, step: Step) -> Result<(), Error>
         )?;
     }
 
-    let mut rc = h::HD_H26XENC_RATE_CONTROL::default();
-    rc.rc_mode = h::HD_RC_MODE_CBR;
-    // SAFETY: plain-data union; we write the cbr member of a zeroed value.
-    unsafe {
-        let c = &mut rc.__bindgen_anon_1.cbr;
-        c.bitrate = spec.bitrate_bps;
-        c.frame_rate_base = spec.fps;
-        c.frame_rate_incr = 1;
-        c.init_i_qp = 26;
-        c.max_i_qp = STOCK_MAX_QP;
-        c.min_i_qp = 10;
-        c.init_p_qp = 26;
-        c.max_p_qp = STOCK_MAX_QP;
-        c.min_p_qp = 10;
-        c.static_time = STOCK_STATIC_TIME;
+    quality_params(path, spec, step)?;
+    rate_control(path, spec, step)
+}
+
+/// `HD_VIDEOENC_PARAM_OUT_DEBLOCK` (7), `OUT_ROW_RC` (13), `OUT_AQ` (14) and `OUT_RATE_CONTROL2` (28) in `libhdal`'s
+/// encoder parameter table, with the struct sizes it checks (3, 12, 72 and 80 bytes) [D].
+const ENC_PARAM_OUT_DEBLOCK: h::_HD_VIDEOENC_PARAM_ID = 7;
+const ENC_PARAM_OUT_ROW_RC: h::_HD_VIDEOENC_PARAM_ID = 13;
+const ENC_PARAM_OUT_AQ: h::_HD_VIDEOENC_PARAM_ID = 14;
+const ENC_PARAM_OUT_RATE_CONTROL2: h::_HD_VIDEOENC_PARAM_ID = 28;
+/// `HD_VIDEOENC_RC_MODE` beyond `HD_RC_MODE_CBR` (1): the order of the library's mode names, `CBR`, `VBR`, `FIXQP`,
+/// `EVBR` (3, fixed quantiser, is never set: see [`crate::enc::RateMode`]) (its `venc/info` prints the mode it took) [D].
+const RC_MODE_VBR: h::HD_VIDEOENC_RC_MODE = 2;
+const RC_MODE_EVBR: h::HD_VIDEOENC_RC_MODE = 4;
+
+/// Adaptive quantisation, deblocking and row-level rate control. Written when they differ from the driver's
+/// start, and on a retune, so that going back takes effect.
+fn quality_params(path: PathId, spec: &EncSpec, step: Step) -> Result<(), Error> {
+    let t = &spec.tuning;
+    let retune = step == Step::VideoencRetune;
+    if let Some(aq) = t.aq.or(retune.then_some(crate::enc::Aq::DRIVER)) {
+        // Read first: the threshold table has no setting of ours and stays as the driver has it.
+        let mut raw = h::HD_H26XENC_AQ::default();
+        // SAFETY: `raw` is a `HD_H26XENC_AQ`, the 72-byte struct this param id takes.
+        check(
+            step,
+            ioctl_capture::result(|| unsafe {
+                h::hd_videoenc_get(
+                    path.0 as _,
+                    ENC_PARAM_OUT_AQ,
+                    (&mut raw as *mut h::HD_H26XENC_AQ).cast(),
+                )
+            }),
+        )?;
+        raw.enable = aq.enable.into();
+        raw.i_str = aq.i_str;
+        raw.p_str = aq.p_str;
+        raw.max_delta_qp = aq.max_delta_qp;
+        raw.min_delta_qp = aq.min_delta_qp;
+        // SAFETY: as above.
+        check(
+            step,
+            ioctl_capture::result(|| unsafe {
+                h::hd_videoenc_set(
+                    path.0 as _,
+                    ENC_PARAM_OUT_AQ,
+                    (&mut raw as *mut h::HD_H26XENC_AQ).cast(),
+                )
+            }),
+        )?;
     }
-    // SAFETY: `rc` is a `HD_H26XENC_RATE_CONTROL`, the struct this param id takes.
+    if let Some(d) = t.deblock.or(retune.then_some(crate::enc::Deblock::DRIVER)) {
+        let mut raw = h::HD_H26XENC_DEBLOCK {
+            dis_ilf_idc: d.dis_ilf_idc,
+            db_alpha: d.alpha,
+            db_beta: d.beta,
+        };
+        // SAFETY: `raw` is a `HD_H26XENC_DEBLOCK`, the 3-byte struct this param id takes.
+        check(
+            step,
+            ioctl_capture::result(|| unsafe {
+                h::hd_videoenc_set(
+                    path.0 as _,
+                    ENC_PARAM_OUT_DEBLOCK,
+                    (&mut raw as *mut h::HD_H26XENC_DEBLOCK).cast(),
+                )
+            }),
+        )?;
+    }
+    if !t.row_rc || retune {
+        let mut raw = h::HD_H26XENC_ROW_RC::default();
+        // SAFETY: `raw` is a `HD_H26XENC_ROW_RC`, the 12-byte struct this param id takes.
+        check(
+            step,
+            ioctl_capture::result(|| unsafe {
+                h::hd_videoenc_get(
+                    path.0 as _,
+                    ENC_PARAM_OUT_ROW_RC,
+                    (&mut raw as *mut h::HD_H26XENC_ROW_RC).cast(),
+                )
+            }),
+        )?;
+        raw.enable = t.row_rc.into();
+        // SAFETY: as above.
+        check(
+            step,
+            ioctl_capture::result(|| unsafe {
+                h::hd_videoenc_set(
+                    path.0 as _,
+                    ENC_PARAM_OUT_ROW_RC,
+                    (&mut raw as *mut h::HD_H26XENC_ROW_RC).cast(),
+                )
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+/// The rate control of `spec`: its mode, bitrate and the quantiser limits (`HD_H26XENC_RATE_CONTROL2`).
+fn rate_control(path: PathId, spec: &EncSpec, step: Step) -> Result<(), Error> {
+    use crate::enc::RateMode;
+    let t = &spec.tuning;
+    let mut rc = h::HD_H26XENC_RATE_CONTROL2::default();
+    // SAFETY: plain-data union; we write one member of a zeroed value.
+    unsafe {
+        match t.mode {
+            RateMode::Cbr => {
+                rc.rc_mode = h::HD_RC_MODE_CBR;
+                let c = &mut rc.__bindgen_anon_1.cbr;
+                c.bitrate = spec.bitrate_bps;
+                c.frame_rate_base = spec.fps;
+                c.frame_rate_incr = 1;
+                (c.init_i_qp, c.max_i_qp, c.min_i_qp) = (t.init_qp, t.max_qp, t.min_qp);
+                (c.init_p_qp, c.max_p_qp, c.min_p_qp) = (t.init_qp, t.max_qp, t.min_qp);
+                c.static_time = t.static_time;
+                c.ip_weight = t.ip_weight;
+                c.motion_aq_str = t.motion_aq;
+            }
+            RateMode::Vbr => {
+                rc.rc_mode = RC_MODE_VBR;
+                let c = &mut rc.__bindgen_anon_1.vbr;
+                c.bitrate = spec.bitrate_bps;
+                c.frame_rate_base = spec.fps;
+                c.frame_rate_incr = 1;
+                (c.init_i_qp, c.max_i_qp, c.min_i_qp) = (t.init_qp, t.max_qp, t.min_qp);
+                (c.init_p_qp, c.max_p_qp, c.min_p_qp) = (t.init_qp, t.max_qp, t.min_qp);
+                c.static_time = t.static_time;
+                c.ip_weight = t.ip_weight;
+                c.change_pos = t.change_pos;
+                c.motion_aq_str = t.motion_aq;
+            }
+            RateMode::Evbr => {
+                rc.rc_mode = RC_MODE_EVBR;
+                let c = &mut rc.__bindgen_anon_1.evbr;
+                c.bitrate = spec.bitrate_bps;
+                c.frame_rate_base = spec.fps;
+                c.frame_rate_incr = 1;
+                (c.init_i_qp, c.max_i_qp, c.min_i_qp) = (t.init_qp, t.max_qp, t.min_qp);
+                (c.init_p_qp, c.max_p_qp, c.min_p_qp) = (t.init_qp, t.max_qp, t.min_qp);
+                c.static_time = t.static_time;
+                c.ip_weight = t.ip_weight;
+                c.still_frame_cnd = t.still_frames;
+                c.motion_ratio_thd = t.motion_ratio;
+                c.motion_aq_str = t.motion_aq;
+                (c.still_i_qp, c.still_p_qp, c.still_kp_qp) =
+                    (t.still_qp.into(), t.still_qp.into(), t.still_qp.into());
+            }
+        }
+    }
+    // SAFETY: `rc` is a `HD_H26XENC_RATE_CONTROL2`, the 80-byte struct this param id takes.
     check(
         step,
         ioctl_capture::result(|| unsafe {
             h::hd_videoenc_set(
                 path.0 as _,
-                h::HD_VIDEOENC_PARAM_OUT_RATE_CONTROL,
-                (&mut rc as *mut h::HD_H26XENC_RATE_CONTROL).cast(),
+                ENC_PARAM_OUT_RATE_CONTROL2,
+                (&mut rc as *mut h::HD_H26XENC_RATE_CONTROL2).cast(),
             )
         }),
     )

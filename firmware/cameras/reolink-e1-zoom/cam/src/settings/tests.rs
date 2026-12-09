@@ -374,14 +374,10 @@ fn files_written_before_the_shared_store_load_and_are_rewritten_byte_for_byte() 
             .unwrap_or_default()
             .lines()
             .filter(|l| {
-                ![
-                    "isp_3dnr = ",
-                    "main_codec = ",
-                    "main_gdr = ",
-                    "main_slice_split = ",
-                ]
-                .iter()
-                .any(|k| l.starts_with(k))
+                // The main stream's other settings (codec, refresh, slices, rate control) came later.
+                let legacy = ["main_bitrate = ", "main_fps = ", "main_resolution = "];
+                !(l.starts_with("isp_3dnr = ")
+                    || l.starts_with("main_") && !legacy.iter().any(|k| l.starts_with(k)))
             })
             .map(|l| format!("{l}\n"))
             .collect();
@@ -473,4 +469,41 @@ fn three_d_noise_reduction_is_on_by_default_but_only_acts_with_the_full_size_mai
     // A file that says off stays off.
     let (off, _) = store(Some("isp_3dnr = false\n"));
     assert!(!off.settings().denoise());
+}
+
+#[test]
+fn main_stream_settings_can_be_tried_on_top_of_the_loaded_ones() {
+    let (s, _) = store(None);
+    let s = s.settings();
+    let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+    let m = s
+        .main_stream_with(&[
+            pair("main_rate_mode", "VBR"),
+            pair("main_bitrate", "2000"),
+            pair("main_aq_strength", "6"),
+        ])
+        .unwrap();
+    assert_eq!(m.tuning.mode, hdal::enc::RateMode::Vbr);
+    assert_eq!(m.bitrate_bps, 2_000_000);
+    assert_eq!(m.tuning.aq.map(|a| a.i_str), Some(6));
+    // What was not named stays as it was.
+    assert_eq!(m.codec, s.main_stream().codec);
+    assert_eq!(m.tuning.max_qp, 45);
+    assert_eq!(m.tuning.deblock, None);
+    for bad in [
+        pair("nope", "1"),
+        pair("led", "ON"),
+        pair("main_qp_max", "52"),
+        pair("main_rate_mode", "ABR"),
+    ] {
+        assert!(
+            s.main_stream_with(std::slice::from_ref(&bad)).is_err(),
+            "{bad:?}"
+        );
+    }
+    assert!(
+        s.main_stream_with(&[pair("main_qp_min", "50"), pair("main_qp_max", "40")])
+            .is_err(),
+        "the minimum may not pass the maximum"
+    );
 }

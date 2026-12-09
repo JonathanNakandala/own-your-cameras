@@ -19,7 +19,7 @@ use crate::ptz::{self, Profile};
 use camera_transport::settings::{self as shared, TomlCodec, Values};
 pub use camera_transport::settings::{Kind, Problem, Rejected, SAVE_WITHIN, Spec};
 use hdal::audio::{Aec, Anr, Tuning};
-use hdal::enc::Codec;
+use hdal::enc::{Aq, Codec, Deblock, RateMode, Tuning as EncTuning};
 
 /// Where the daemon keeps the settings.
 pub const PATH: &str = "/mnt/para/cam-settings.toml";
@@ -169,6 +169,9 @@ pub const MAIN_RESOLUTIONS: &[&str] = &["2592x1944", "1920x1440", "1280x960"];
 /// The main stream's codecs, in the order of [`MAIN_CODEC_VALUES`].
 pub const MAIN_CODECS: &[&str] = &["H.264", "H.265"];
 const MAIN_CODEC_VALUES: [Codec; 2] = [Codec::H264, Codec::H265];
+/// The main stream's rate controls, in the order of [`MAIN_RATE_MODE_VALUES`].
+pub const MAIN_RATE_MODES: &[&str] = &["CBR", "VBR", "EVBR"];
+const MAIN_RATE_MODE_VALUES: [RateMode; 3] = [RateMode::Cbr, RateMode::Vbr, RateMode::Evbr];
 /// The speeds the AN41908 driver distinguishes (`crate::zoom::ZOOM_SPEEDS`); full range 24 s at 20,
 /// 5.5 s at 80 (measured, `docs/hardware/zoom-focus.md`).
 pub const ZOOM_SPEED_OPTIONS: &[&str] = &["20", "40", "60", "80", "100"];
@@ -416,6 +419,137 @@ const BASE: &[Setting] = &[
         Group::MainStream,
         true,
     ),
+    select(
+        "main_rate_mode",
+        "Main rate control",
+        Group::MainStream,
+        MAIN_RATE_MODES,
+        0,
+    ),
+    number(
+        "main_qp_min",
+        "Main quantiser minimum",
+        Group::MainStream,
+        (0, 51),
+        None,
+        10,
+    ),
+    number(
+        "main_qp_max",
+        "Main quantiser maximum",
+        Group::MainStream,
+        (0, 51),
+        None,
+        45,
+    ),
+    number(
+        "main_static_time",
+        "Main still-picture hold",
+        Group::MainStream,
+        (0, 20),
+        Some("s"),
+        4,
+    ),
+    number(
+        "main_ip_weight",
+        "Main key frame weight",
+        Group::MainStream,
+        (-100, 100),
+        Some("%"),
+        0,
+    ),
+    number(
+        "main_motion_aq",
+        "Main motion quantiser shift",
+        Group::MainStream,
+        (-15, 15),
+        None,
+        0,
+    ),
+    number(
+        "main_vbr_change",
+        "Main VBR follow speed",
+        Group::MainStream,
+        (0, 100),
+        None,
+        50,
+    ),
+    number(
+        "main_still_frames",
+        "Main EVBR still frames",
+        Group::MainStream,
+        (1, 4096),
+        None,
+        30,
+    ),
+    number(
+        "main_motion_ratio",
+        "Main EVBR motion threshold",
+        Group::MainStream,
+        (1, 100),
+        Some("%"),
+        50,
+    ),
+    number(
+        "main_still_qp",
+        "Main EVBR still quantiser",
+        Group::MainStream,
+        (0, 51),
+        None,
+        30,
+    ),
+    switch(
+        "main_aq",
+        "Main adaptive quantisation",
+        Group::MainStream,
+        true,
+    ),
+    number(
+        "main_aq_strength",
+        "Main adaptive quantisation strength",
+        Group::MainStream,
+        (1, 8),
+        None,
+        3,
+    ),
+    number(
+        "main_aq_range",
+        "Main adaptive quantisation range",
+        Group::MainStream,
+        (0, 8),
+        None,
+        8,
+    ),
+    switch(
+        "main_row_rc",
+        "Main row rate control",
+        Group::MainStream,
+        true,
+    ),
+    number(
+        "main_deblock_idc",
+        "Main deblocking filter",
+        Group::MainStream,
+        (0, 6),
+        None,
+        0,
+    ),
+    number(
+        "main_deblock_alpha",
+        "Main deblocking alpha",
+        Group::MainStream,
+        (-12, 12),
+        None,
+        0,
+    ),
+    number(
+        "main_deblock_beta",
+        "Main deblocking beta",
+        Group::MainStream,
+        (-12, 12),
+        None,
+        0,
+    ),
     switch("isp_3dnr", "3D noise reduction", Group::Startup, true),
 ];
 
@@ -617,6 +751,22 @@ impl Settings {
         self.on("isp_3dnr")
     }
 
+    /// The main stream these settings give once `pairs` (key, value text) are applied to them: a RAM-only way to try
+    /// settings on a camera (`cam serve --diagnostic --set`).
+    pub fn main_stream_with(&self, pairs: &[(String, String)]) -> Result<MainStream, String> {
+        let mut next = self.clone();
+        for (key, text) in pairs {
+            let setting = spec(key).ok_or_else(|| format!("{key}: no such setting"))?;
+            if setting.group != Group::MainStream {
+                return Err(format!("{key}: not a main stream setting"));
+            }
+            next.set(key, setting.parse(text)?);
+        }
+        next.coherent()
+            .map_err(|(a, b)| format!("{a} must stay consistent with {b}"))?;
+        Ok(next.main_stream())
+    }
+
     pub fn main_stream(&self) -> MainStream {
         MainStream {
             codec: MAIN_CODEC_VALUES[self.choice("main_codec")],
@@ -625,6 +775,41 @@ impl Settings {
             fps: self.int("main_fps") as u32,
             gdr: self.on("main_gdr"),
             slices: self.on("main_slice_split"),
+            tuning: self.main_tuning(),
+        }
+    }
+
+    /// The encoder's rate control and quality parameters. Adaptive quantisation, deblocking and row-level rate
+    /// control are only written when they differ from what the driver starts with.
+    fn main_tuning(&self) -> EncTuning {
+        let (min_qp, max_qp) = (self.int("main_qp_min") as u8, self.int("main_qp_max") as u8);
+        let aq = Aq {
+            enable: self.on("main_aq"),
+            i_str: self.int("main_aq_strength") as u8,
+            p_str: self.int("main_aq_strength") as u8,
+            max_delta_qp: self.int("main_aq_range") as i8,
+            min_delta_qp: -(self.int("main_aq_range") as i8),
+        };
+        let deblock = Deblock {
+            dis_ilf_idc: self.int("main_deblock_idc") as u8,
+            alpha: self.int("main_deblock_alpha") as i8,
+            beta: self.int("main_deblock_beta") as i8,
+        };
+        EncTuning {
+            mode: MAIN_RATE_MODE_VALUES[self.choice("main_rate_mode")],
+            init_qp: EncTuning::default().init_qp.clamp(min_qp, max_qp),
+            min_qp,
+            max_qp,
+            static_time: self.int("main_static_time") as u32,
+            ip_weight: self.int("main_ip_weight"),
+            motion_aq: self.int("main_motion_aq"),
+            change_pos: self.int("main_vbr_change") as u32,
+            still_frames: self.int("main_still_frames") as u32,
+            motion_ratio: self.int("main_motion_ratio") as u32,
+            still_qp: self.int("main_still_qp") as u8,
+            aq: (aq != Aq::DRIVER).then_some(aq),
+            deblock: (deblock != Deblock::DRIVER).then_some(deblock),
+            row_rc: self.on("main_row_rc"),
         }
     }
 
@@ -671,6 +856,36 @@ impl Settings {
             }
             s.set_shown("main_gdr", i32::from(m.gdr));
             s.set_shown("main_slice_split", i32::from(m.slices));
+            let t = &m.tuning;
+            if let Some(i) = MAIN_RATE_MODE_VALUES.iter().position(|r| *r == t.mode) {
+                s.set_shown("main_rate_mode", i as i32);
+            }
+            for (k, v) in [
+                ("main_qp_min", i32::from(t.min_qp)),
+                ("main_qp_max", i32::from(t.max_qp)),
+                ("main_static_time", t.static_time as i32),
+                ("main_ip_weight", t.ip_weight),
+                ("main_motion_aq", t.motion_aq),
+                ("main_vbr_change", t.change_pos as i32),
+                ("main_still_frames", t.still_frames as i32),
+                ("main_motion_ratio", t.motion_ratio as i32),
+                ("main_still_qp", i32::from(t.still_qp)),
+                ("main_row_rc", i32::from(t.row_rc)),
+            ] {
+                s.set_shown(k, v);
+            }
+            let aq = t.aq.unwrap_or(Aq::DRIVER);
+            let db = t.deblock.unwrap_or(Deblock::DRIVER);
+            for (k, v) in [
+                ("main_aq", i32::from(aq.enable)),
+                ("main_aq_strength", i32::from(aq.i_str)),
+                ("main_aq_range", i32::from(aq.max_delta_qp)),
+                ("main_deblock_idc", i32::from(db.dis_ilf_idc)),
+                ("main_deblock_alpha", i32::from(db.alpha)),
+                ("main_deblock_beta", i32::from(db.beta)),
+            ] {
+                s.set_shown(k, v);
+            }
         }
         s
     }
@@ -689,6 +904,9 @@ impl Settings {
         }
         if self.int("ptz_start_speed") > self.int("ptz_speed") {
             return Err(("ptz_start_speed", "ptz_speed"));
+        }
+        if self.int("main_qp_min") > self.int("main_qp_max") {
+            return Err(("main_qp_min", "main_qp_max"));
         }
         Ok(())
     }
@@ -900,6 +1118,23 @@ impl<D: Disk> Store<D> {
             "main_codec",
             "main_gdr",
             "main_slice_split",
+            "main_rate_mode",
+            "main_qp_min",
+            "main_qp_max",
+            "main_static_time",
+            "main_ip_weight",
+            "main_motion_aq",
+            "main_vbr_change",
+            "main_still_frames",
+            "main_motion_ratio",
+            "main_still_qp",
+            "main_aq",
+            "main_aq_strength",
+            "main_aq_range",
+            "main_row_rc",
+            "main_deblock_idc",
+            "main_deblock_alpha",
+            "main_deblock_beta",
         ] {
             if let (Some(spec), Some(v)) = (spec(key), shown.get(key)) {
                 let _ = self.put(spec, v, now);

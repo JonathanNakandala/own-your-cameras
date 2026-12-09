@@ -113,6 +113,7 @@ fn main_is_the_full_4_3_frame_and_sub_keeps_the_vendor_settings() {
             src_fps: None,
             gdr: None,
             slice_rows: None,
+            tuning: hdal::enc::Tuning::default(),
         }
     );
     // The diagnostic dump builds no snapshot path.
@@ -699,6 +700,7 @@ fn small() -> MainStream {
         fps: 10,
         gdr: false,
         slices: false,
+        tuning: hdal::enc::Tuning::default(),
     }
 }
 
@@ -824,6 +826,7 @@ fn a_persisted_main_stream_the_driver_refuses_falls_back_to_stock_at_build() {
         fps: 30,
         gdr: false,
         slices: false,
+        tuning: hdal::enc::Tuning::default(),
     });
     run_tuned(&mut hw, &mut tuner, 5).expect("boot never fails on a setting");
     let stock = PipelineConfig::e1_zoom().streams[0];
@@ -884,6 +887,7 @@ fn fast_main() -> MainStream {
         fps: 30,
         gdr: false,
         slices: false,
+        tuning: hdal::enc::Tuning::default(),
     }
 }
 
@@ -1252,6 +1256,7 @@ fn gradual(fps: u32) -> MainStream {
         fps,
         gdr: true,
         slices: false,
+        tuning: hdal::enc::Tuning::default(),
     }
 }
 
@@ -1557,4 +1562,32 @@ fn h265_combines_with_3d_noise_reduction_gradual_refresh_and_slices() {
         ),
         (hdal::enc::Codec::H265, Some(30), true, Some(2))
     );
+}
+
+#[test]
+fn rate_control_settings_reach_the_main_encoder_and_a_retune_changes_them_live() {
+    use hdal::enc::{Aq, RateMode, Tuning};
+    let mut hw = Fake::default();
+    let vbr = Tuning {
+        mode: RateMode::Vbr,
+        max_qp: 40,
+        aq: Some(Aq {
+            i_str: 6,
+            ..Aq::DRIVER
+        }),
+        ..Tuning::default()
+    };
+    let mut tuner = Script::new(vec![]);
+    tuner.initial.main = Some(MainStream {
+        tuning: vbr,
+        ..fast_main()
+    });
+    run_tuned(&mut hw, &mut tuner, 20).expect("runs");
+    let (_, main) = hw.enc_specs.iter().find(|(i, _)| *i == 0).unwrap();
+    assert_eq!(main.tuning, vbr);
+    // The sub stream is untouched: constant bitrate, the driver's quality parameters.
+    let (_, sub) = hw.enc_specs.iter().find(|(i, _)| *i == 1).unwrap();
+    assert_eq!(sub.tuning, Tuning::default());
+    // `MainStream::of` reads the same back, so an applied stream reports what runs.
+    assert_eq!(MainStream::of(main).tuning, vbr);
 }

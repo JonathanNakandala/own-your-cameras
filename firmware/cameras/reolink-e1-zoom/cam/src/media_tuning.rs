@@ -222,6 +222,7 @@ mod tests {
             fps: 10,
             gdr: false,
             slices: false,
+            tuning: hdal::enc::Tuning::default(),
         };
         h.request_main(m);
         assert_eq!(
