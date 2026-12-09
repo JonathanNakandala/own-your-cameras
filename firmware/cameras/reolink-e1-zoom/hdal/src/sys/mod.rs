@@ -418,7 +418,11 @@ impl Backend for Sys {
         cfg.dim.w = dim.w;
         cfg.dim.h = dim.h;
         cfg.pxlfmt = cap_pxlfmt();
-        cfg.out_frame_num = if shdr_requested() { 2 } else { h::HD_VIDEOCAP_SEN_FRAME_NUM_1 };
+        cfg.out_frame_num = if shdr_requested() {
+            2
+        } else {
+            h::HD_VIDEOCAP_SEN_FRAME_NUM_1
+        };
         // SAFETY: `cfg` is a `HD_VIDEOCAP_IN`, the struct this param id takes (abi/ table: 24 B).
         for id in std::iter::once(path.0).chain(self.shdr[1]) {
             check(
