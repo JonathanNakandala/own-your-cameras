@@ -25,20 +25,38 @@ Two different things carry the name.
   the OS05A10. A tuning file `isp_os05a10_0_hdr.cfg` does ship in `/mnt/src/isp` (stronger 2D filter floor, a darker AE
   curve node, 3DNR/NR tweaks), unused by the stock UI.
 
-The sensor driver (`nvt_sen_os05a10.ko`) has seven modes [F, table read from `.data`]:
+The sensor driver has eleven modes. The source of Novatek's SDK driver is in the `opennovatek` repository
+(`libraries/sensor/na51089/omnivision_os05a10/sen_os05a10.c`); the stock module's mode table (read from `.data`) matches
+it entry for entry where checked [F, I]:
 
-| Sensor frame | Output | fps | bits | Mode type |
-|---|---|---|---|---|
-| 2592×1946 | 2592×1944 | 60 | 10 | 1 |
-| 2592×1946 | 2592×1456 (16:9) | 60 | 10 | 1 |
-| 2592×1946 | 2560×1920 (what stock uses) | 30 | 12 | 1 |
-| 2592×1946 | 2592×1944 | 15 | 12 | 1 |
-| 2688×1946 | 2592×1944 | 30 | 10 | 2 |
-| 2688×1946 | 2592×1456 | 30 | 10 | 2 |
+| Mode | Sensor frame | Output | fps | Sensor bits | Type | Frames |
+|---|---|---|---|---|---|---|
+| 1 | 2592×1946 | 2592×1944 | 60 | 10 | linear | 1 |
+| 2 | 2688×1946 | 2592×1944, twice | 30 | 10 | **stagger HDR** | 2 |
+| 3 | 1924×1084 | 1920×1080 | 120 | 10 | linear | 1 |
+| 4 | 2592×1946 | 2560×1920 (stock's) | 30 | 12 | linear | 1 |
+| 5 | 2592×1946 | 2592×1456 | 60 | 10 | linear | 1 |
+| 6 | 2688×1946 | 2592×1456, twice | 30 | 10 | stagger HDR | 2 |
+| 7 | 2692×1948 | 2688×1944 | 30 | 10 | linear | 1 |
+| 8 | 2592×1946 | 2592×1944 | 15 | 12 | linear | 1 |
+| 9 | 2592×1946 | 2592×1944 (**the daemon's**) | 30 | 12 | linear | 1 |
+| 10 | 2564×1444 | 2560×1440, twice | 30 | 10 | stagger HDR | 2 |
+| 11 | 2564×1444 | 2560×1440 | 30 | 10 | linear | 1 |
 
-The two wider 30 fps 10-bit modes (type 2) look like the sensor's built-in HDR, and match the stock's "builtin HDR"
-code path [I]; the type values are not decoded against a header. Nothing here proves the sensor combines two exposures
-in them, that the ISP then accepts the result, or that it fits the memory budget. The capture block's own rule (`libhdal.so`, `hd_videocap_set`, `HD_VIDEOCAP_PARAM_CTRL` case at 0x1bc3c [D]): if
+The driver's mode selection (`sen_get_modesel_os05a10`) picks by the requested frame number, size and rate. A request for
+one frame at 2592×1944 and 30 fps gets mode 9; 2560×1920 gets mode 4; **two frames at up to 2592×1944 and 30 fps gets
+mode 2, the stagger HDR mode**. There is no built-in-HDR mode for this sensor (that type exists in the SDK for other
+sensors, such as the OS12D40). So the daemon and the stock both read the sensor out at 12 bits; `RAW10` and `RAW12` in
+HDAL are only the format the capture block hands on, which is why the two compared identically in the runs below.
+
+The way to HDR is therefore two-frame capture [I, from the HDAL headers in `opennovatek`]: `out_frame_num` 2 in
+`HD_VIDEOCAP_IN`, an output depth that is a multiple of 2, the SHDR control function, and in the driver configuration
+`shdr_map = HD_VIDEOCAP_SHDR_MAP(HD_VIDEOCAP_HDR_SENSOR1, HD_VIDEOCAP_0 | HD_VIDEOCAP_1)`: the long and short exposures go
+to two capture instances, which then have to be opened and bound. The daemon opens one, with one frame and `shdr_map` 0,
+which is what the ISP complained about. Memory is the open question: two full-size raw frames per picture alongside the
+3D noise reduction graph.
+
+The capture block's own rule (`libhdal.so`, `hd_videocap_set`, `HD_VIDEOCAP_PARAM_CTRL` case at 0x1bc3c [D]): if
 SHDR (0x1000) or WDR (0x800) is set and AF (0x400) and ETH (0x2000) are both set, the call fails with "Only two of SHDR
 (or WDR), AF and ETH could be enabled at the same time". So WDR or SHDR together with AF is allowed; it is the third one,
 ETH (an edge-statistics block the daemon does not use), that is refused. Autofocus does not block HDR.
@@ -67,33 +85,6 @@ How the stock switches HDR (`device` 0x94084 and neighbours [D]):
   `disable_hdr` are debug triggers.
 - The capture then gets `HD_VIDEOCAP_FUNC_SHDR` and `VENDOR_VIDEOCAP_PARAM_BUILTIN_HDR`, the AE target (`AET_ITEM_SHDR`,
   with its own target-luma table for HDR) and the ISP loads the `_hdr` tuning file.
-
-**The daemon does not run the stock's sensor mode [V].** Stock captures `2560x1920 RAW12` (the 12-bit 30 fps linear
-mode) and the ISP reports `PROC func.(h): C`. The daemon asks for `2592x1944` with `sen_mode` AUTO and gets `RAW10` (`vcap/info`
-and `vprc/info`); the only 30 fps 10-bit modes in the table are the type 2 ones, so that is the mode it is in [I]. Its ISP
-reports `PROC func.(h): 20C`, the same plus the geometric-correction bit (0x200), while the `vprc` function mask is the
-same `03830000` as stock's. Why the bit is set, and whether the 10-bit mode is the sensor's built-in HDR or a plain
-10-bit readout, is not known. It is the first thing to settle before touching HDR: 12-bit linear holds more shadow detail
-than 10-bit before the tone curve, so the mode may matter more than any WDR setting.
-
-### Sensor mode comparison on the camera [V]
-
-`cam serve --diagnostic --sensor MODE,RAWBITS,CAPFUNC[,WxH]` (RAM-only) asks for another sensor mode, raw format, capture
-function and capture size; the harness is `captures/quality/scripts/sensor_run.sh`. All runs: the plain graph (no 3D noise
-reduction), 1920x1440 at 15 fps, CBR 6 Mbit/s, the saved Default view, night, 25 s of video.
-
-| Request | Result |
-|---|---|
-| `auto,10,0` (the daemon's) | runs; `RAW10` 2592x1944 |
-| `auto,12,0,2560x1920` (the stock's mode) | runs; `RAW12` 2560x1920; picture within the measurement noise of the 10-bit one (mean luma 91.1 against 91.7, p1/p50/p99 4/73/190 against 4/74/190, noise 5.1 dark and 4.9 mid-tone against 5.1 and 4.7) |
-| `auto,0xf20c0000,1000,2560x1920`, `auto,0xf10c0000,1000,2560x1920` (compressed raw with the HDR function) | `hd_videocap_start` fails, -35 |
-| `auto,12,1000,2560x1920` (HDR function on plain raw) | starts, the capture reports `SHDR 1`, but the ISP logs `SHDR frame number must > 1 (1)` and `Search SHDR SE_ID error`; the picture is black (mean 4) |
-
-So 12-bit against 10-bit capture makes no difference that these measures can see in a dim scene with no highlights. HDR
-is not a switch: the ISP wants two frames per exposure (frame number above 1, with the driver's `shdr_map` set up), which
-the daemon's capture path (one output frame, `shdr_map` 0) does not provide. Whether the OS05A10's type 2 modes deliver
-that is untested. The Default view contains no lamp (only street lights through the glass door; 99.9 % of pixels are
-below 231), so highlight clipping was not exercised.
 
 What can be set: `IQT_ITEM_WDR_PARAM` is IQ item 45 (744 bytes, the layout of the `[WDR]` block; the daemon's allowlist
 does not carry it yet), `IQT_ITEM_SHDR_PARAM` and `SHDR_MODE`, `SHDR_TONE_LV` (21), and `IQT_ITEM_DR_LEVEL`. The sizes come
