@@ -43,6 +43,17 @@ SHDR (0x1000) or WDR (0x800) is set and AF (0x400) and ETH (0x2000) are both set
 (or WDR), AF and ETH could be enabled at the same time". So WDR or SHDR together with AF is allowed; it is the third one,
 ETH (an edge-statistics block the daemon does not use), that is refused. Autofocus does not block HDR.
 
+What the autofocus reads, and what ETH is [F, module strings]: the autofocus (kernel `nvt_af`, and the daemon's own search)
+reads the **VA** statistics, not ETH. `nvt_af` has `af_va_get_result`, `AFT_ITEM_VA_OPT`, `VA_STA` and a `win_weight` per
+window; the ISP module returns `ISPT_ITEM_VA_DATA` (the 256 cells in [zoom-focus.md](zoom-focus.md)); the tuning files
+carry a `[VA]` block (two filter groups `g1` and `g2` with thresholds `g1_th`, `g2_th` per brightness level, and five
+independent windows, all `0,0,100,100`, the whole frame). The VA is computed in the image engine (`ipe_eng_*va*`) from
+edge-filtered pixels. **ETH is a separate output of the same engine** (`ipe_eng_set_eth_param`, `ipe_eng_set_eth_size`,
+`eth_fmt`, `eth_sel`): a per-pixel edge-threshold map written to memory, and `kdrv_videoprocess` warns "dram cannot
+output img & eth same time", so it competes with the picture for the engine's memory output. What consumes the map is not
+named in the firmware strings. That the capture block refuses SHDR/WDR with AF and ETH all on is then a limit on the engine's
+statistics and outputs, not on the autofocus as a process.
+
 How the stock switches HDR (`device` 0x94084 and neighbours [D]):
 
 - A gate reads the model flag behind `support_isp_hdr` (`dvr.xml`); with it 0 the switch returns at once, printing
