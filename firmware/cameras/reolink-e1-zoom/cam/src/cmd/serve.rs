@@ -311,6 +311,8 @@ pub const DIAGNOSTIC_FOCUS_MAP: &str = "/mnt/tmp/cam-focus-map.toml";
 pub const DIAGNOSTIC_PRESETS: &str = "/mnt/tmp/cam-presets.toml";
 /// The 3D noise reduction trial marker of a diagnostic run (RAM, so a reboot always starts clean).
 pub const DIAGNOSTIC_TRIAL: &str = "/mnt/tmp/cam-3dnr.trial";
+/// The same for the HDR graph's trial.
+pub const DIAGNOSTIC_HDR_TRIAL: &str = "/mnt/tmp/cam-hdr.trial";
 
 /// Actual diagnostic orchestration, injected only at the camera hardware boundary.
 /// Caller retains diagnostic ownership until this returns; all workers join before HDAL teardown.
@@ -401,6 +403,8 @@ pub fn diagnostic_with<
         Box::new(crate::settings::FileDisk::new(DIAGNOSTIC_PRESETS)),
     ));
     if let Some(o) = &owner {
+        // As production: `main_hdr` in the run's settings (`/mnt/tmp/cam-settings.toml`) builds the HDR graph.
+        o.arm_hdr(crate::denoise::Trial::hdr(DIAGNOSTIC_HDR_TRIAL));
         o.arm_denoise(crate::denoise::Trial::new(DIAGNOSTIC_TRIAL));
     }
     let media_tuning = owner

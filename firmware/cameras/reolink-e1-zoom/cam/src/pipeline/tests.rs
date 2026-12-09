@@ -1591,3 +1591,62 @@ fn rate_control_settings_reach_the_main_encoder_and_a_retune_changes_them_live()
     // `MainStream::of` reads the same back, so an applied stream reports what runs.
     assert_eq!(MainStream::of(main).tuning, vbr);
 }
+
+fn hdr_tuner(main: MainStream) -> Script {
+    let mut tuner = Script::new(vec![]);
+    tuner.initial.main = Some(main);
+    tuner.initial.hdr = Some(true);
+    tuner.initial.denoise = Some(false);
+    tuner
+}
+
+#[test]
+fn hdr_builds_the_plain_graph_with_its_own_pools_and_a_main_stream_it_can_hold() {
+    let mut hw = Fake::default();
+    // The full size at 30 fps is more than the HDR graph holds: 1920x1440 at 15 fps runs instead.
+    let mut tuner = hdr_tuner(full_main(30));
+    let frames = run_tuned(&mut hw, &mut tuner, 40).expect("runs");
+    assert_eq!(hw.pools, PipelineConfig::e1_zoom().hdr_pools);
+    assert!(!hw.denoise_allowed);
+    assert_eq!(hw.ref_out, None);
+    let (_, main) = hw.enc_specs.iter().find(|(i, _)| *i == 0).unwrap();
+    assert_eq!((main.dim.w, main.dim.h, main.fps), (1920, 1440, 15));
+    assert!(frames.iter().any(|f| f.stream == 0) && frames.iter().any(|f| f.stream == 1));
+    // It is a start on trial: the proven report comes after the trial window.
+    assert!(matches!(
+        tuner.reports.first(),
+        Some(Tuned::Main { at_start: true, .. })
+    ));
+}
+
+#[test]
+fn a_live_request_in_the_hdr_graph_is_held_to_what_it_can_run() {
+    let mut hw = Fake::default();
+    let want = MainStream {
+        dim: hdal::Dim { w: 2592, h: 1944 },
+        fps: 25,
+        ..small()
+    };
+    let mut tuner = hdr_tuner(small());
+    tuner.requests = vec![(
+        5,
+        MediaTuning {
+            main: Some(want),
+            ..Default::default()
+        },
+    )];
+    run_tuned(&mut hw, &mut tuner, 30).expect("runs");
+    let Some(Tuned::Main { applied, .. }) = tuner.reports.last() else {
+        panic!("{:?}", tuner.reports)
+    };
+    assert_eq!((applied.dim.w, applied.fps), (1920, 15));
+}
+
+#[test]
+fn without_hdr_the_graph_does_not_use_the_hdr_pools() {
+    let mut hw = Fake::default();
+    let mut tuner = Script::new(vec![]);
+    tuner.initial.main = Some(small());
+    run_tuned(&mut hw, &mut tuner, 20).expect("runs");
+    assert_ne!(hw.pools, PipelineConfig::e1_zoom().hdr_pools);
+}

@@ -207,6 +207,10 @@ impl Paths {
         self.under(crate::denoise::MARKER)
     }
 
+    pub fn hdr_trial(&self) -> PathBuf {
+        self.under(crate::denoise::HDR_MARKER)
+    }
+
     pub fn focus_map(&self) -> PathBuf {
         self.under(FOCUS_MAP)
     }
@@ -322,10 +326,12 @@ pub fn start<B>(
         Box::new(crate::settings::FileDisk::new(paths.presets())),
     );
     crate::crashlog::arm(paths.crash_log());
+    // HDR first: a graph with it has no 3D noise reduction, and the capture mode is global to the daemon.
+    let hdr = owner.arm_hdr(crate::denoise::Trial::hdr(paths.hdr_trial()));
     let denoise = owner.arm_denoise(crate::denoise::Trial::new(paths.denoise_trial()));
     let main = owner.store.settings().main_stream();
     crate::crashlog::note(&format!(
-        "start {attempt}: {denoise:?} graph, main {:?} {}x{} {} fps {} kbit/s gdr={} slices={}",
+        "start {attempt}: {denoise:?} graph, hdr {hdr:?}, main {:?} {}x{} {} fps {} kbit/s gdr={} slices={}",
         main.codec,
         main.dim.w,
         main.dim.h,

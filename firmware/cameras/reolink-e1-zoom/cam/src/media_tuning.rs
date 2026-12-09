@@ -19,8 +19,10 @@ struct State {
     restarts: Vec<u64>,
     /// Bumped on every report, so the owner republishes states the moment something was applied.
     reports: u64,
-    /// The marker of the 3D noise reduction trial this start runs (or holds back), until it is proven.
-    trial: Option<crate::denoise::Trial>,
+    /// The markers of the trials this start runs (or holds back: `true`), 3D noise reduction and HDR, until proven.
+    trials: Vec<(crate::denoise::Trial, bool)>,
+    /// This start builds the HDR graph on trial.
+    hdr_on_trial: bool,
     /// Raised by the main hub when a viewer subscribes (see `Hub::on_subscribe_wants_key`).
     key_wanted: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -85,7 +87,30 @@ impl Handoff {
     pub fn arm_denoise(&self, trial: crate::denoise::Trial) {
         let mut s = self.state();
         s.initial.denoise = Some(true);
-        s.trial = Some(trial);
+        s.trials.push((trial, false));
+    }
+
+    /// This start builds the two-frame HDR graph; `trial` is cleared once it proves healthy. Not combined with 3D
+    /// noise reduction: the graph is the plain one.
+    pub fn arm_hdr(&self, trial: crate::denoise::Trial) {
+        let mut s = self.state();
+        s.initial.hdr = Some(true);
+        s.initial.denoise = Some(false);
+        s.hdr_on_trial = true;
+        s.trials.push((trial, false));
+    }
+
+    /// This start holds HDR back after failed trials; once the graph without it has proven healthy the next start
+    /// tries again.
+    pub fn arm_held_hdr(&self, trial: crate::denoise::Trial) {
+        let mut s = self.state();
+        s.initial.hdr = Some(false);
+        s.trials.push((trial, true));
+    }
+
+    /// Whether this start runs HDR on trial (3D noise reduction is then off).
+    pub fn hdr_on_trial(&self) -> bool {
+        self.state().hdr_on_trial
     }
 
     /// This start holds 3D noise reduction back after failed trials; once the plain graph has proven healthy
@@ -93,7 +118,7 @@ impl Handoff {
     pub fn arm_held_denoise(&self, trial: crate::denoise::Trial) {
         let mut s = self.state();
         s.initial.denoise = Some(false);
-        s.trial = Some(trial);
+        s.trials.push((trial, true));
     }
 
     pub fn request_audio(&self, t: Tuning) {
@@ -150,8 +175,8 @@ impl Tuner for &Handoff {
 
     fn denoise_proven(&mut self) {
         let mut s = self.state();
-        if let Some(trial) = s.trial.take() {
-            if s.initial.denoise == Some(false) {
+        for (trial, held) in std::mem::take(&mut s.trials) {
+            if held {
                 trial.allow_another();
             } else {
                 trial.finish();
@@ -205,6 +230,48 @@ impl Tuner for &Handoff {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn marker(name: &str, hdr: bool) -> crate::denoise::Trial {
+        let d = std::env::temp_dir().join(format!("cam-handoff-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        if hdr {
+            crate::denoise::Trial::hdr(d.join("cam-hdr.trial"))
+        } else {
+            crate::denoise::Trial::new(d.join("cam-3dnr.trial"))
+        }
+    }
+
+    #[test]
+    fn hdr_on_trial_builds_the_plain_graph_and_both_markers_clear_when_proven() {
+        let h = Handoff::new(MediaTuning::default());
+        let (hdr, dn) = (marker("a", true), marker("a", false));
+        assert_eq!(hdr.decide(true, true), crate::denoise::Decision::Trial);
+        h.arm_hdr(hdr.clone());
+        assert!(h.hdr_on_trial());
+        let initial = (&h).initial();
+        assert_eq!((initial.hdr, initial.denoise), (Some(true), Some(false)));
+        // A held 3D noise reduction proves itself in the same window.
+        assert_eq!(dn.decide(true, true), crate::denoise::Decision::Trial);
+        h.arm_held_denoise(dn.clone());
+        (&h).denoise_proven();
+        assert!(!hdr.path().exists());
+    }
+
+    #[test]
+    fn a_held_hdr_start_that_runs_healthy_lets_the_next_start_try_again() {
+        let h = Handoff::new(MediaTuning::default());
+        let hdr = marker("b", true);
+        for _ in 0..crate::denoise::MAX_UNPROVEN {
+            assert_eq!(hdr.decide(true, true), crate::denoise::Decision::Trial);
+        }
+        assert_eq!(hdr.decide(true, true), crate::denoise::Decision::Held);
+        h.arm_held_hdr(hdr.clone());
+        assert!(!h.hdr_on_trial());
+        assert_eq!((&h).initial().hdr, Some(false));
+        (&h).denoise_proven();
+        assert_eq!(hdr.decide(true, true), crate::denoise::Decision::Trial);
+    }
 
     #[test]
     fn requests_merge_latest_wins_and_are_taken_once() {

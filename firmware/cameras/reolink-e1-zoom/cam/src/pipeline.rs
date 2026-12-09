@@ -35,6 +35,9 @@ pub struct PipelineConfig {
     pub denoise_pools: Vec<MemPool>,
     /// Experiment only (`CAM_DIAG_POOL`): the pools of the plain graph, when not empty, in place of the one capture pool.
     pub plain_pools: Vec<MemPool>,
+    /// The memory pools of the HDR graph: its two-plane raw input would take every block of a shared pool and leave
+    /// the processor none for its outputs.
+    pub hdr_pools: Vec<MemPool>,
 }
 
 /// Main-stream parameters that may change while the graph runs. The GOP follows the frame rate (one
@@ -134,6 +137,9 @@ pub struct MediaTuning {
     /// reference path), `Some(false)` is a start that holds it back after failed trials and still reports when it
     /// has proven healthy. Ignored unless the main stream is the full sensor frame; never a live request.
     pub denoise: Option<bool>,
+    /// Startup only, as `denoise`: `Some(true)` builds the two-frame HDR graph, `Some(false)` is a start that holds it
+    /// back after failed trials and still reports when it has proven healthy.
+    pub hdr: Option<bool>,
 }
 
 /// What runs after startup or a request. `refused` says why the requested values are not the applied ones.
@@ -230,6 +236,49 @@ fn denoise_pools() -> Vec<MemPool> {
     ]
 }
 
+/// The HDR graph's pools as measured on the camera (`docs/hardware/wdr-and-lens-correction.md`): two compressed
+/// two-plane raw frames, three outputs of the 1920x1440 main stream and two of the sub stream and the snapshots,
+/// 33.6 MB with the encoder ring in an area of 47.5 MiB. In the order that was measured; the main output cannot be
+/// bigger than 1920x1440 ([`hdr_graph_main`]).
+fn hdr_pools() -> Vec<MemPool> {
+    vec![
+        MemPool {
+            blk_size: 8_600_000,
+            blk_cnt: 2,
+        },
+        MemPool {
+            blk_size: 4_200_000,
+            blk_cnt: 3,
+        },
+        MemPool {
+            blk_size: 1_900_000,
+            blk_cnt: 2,
+        },
+    ]
+}
+
+/// The widest main stream of the HDR graph.
+const HDR_MAX_WIDTH: u32 = 1920;
+/// The HDR graph makes one picture from two sensor frames: half the sensor's rate.
+pub const HDR_MAX_FPS: u32 = 15;
+
+/// `spec` as the HDR graph can run it: at most 1920x1440 and [`HDR_MAX_FPS`].
+fn hdr_graph_main(spec: EncSpec) -> EncSpec {
+    if spec.dim.w <= HDR_MAX_WIDTH && spec.fps <= HDR_MAX_FPS {
+        return spec;
+    }
+    MainStream {
+        dim: if spec.dim.w > HDR_MAX_WIDTH {
+            MAIN_SIZES[1]
+        } else {
+            spec.dim
+        },
+        fps: spec.fps.min(HDR_MAX_FPS),
+        ..MainStream::of(&spec)
+    }
+    .spec()
+}
+
 impl PipelineConfig {
     /// The same graph with the sub stream encoded as `codec` under `mode` (its size, frame rate and bitrate stay
     /// stock's; the bitrate is the target of a variable rate control).
@@ -287,6 +336,7 @@ impl PipelineConfig {
             snapshot: Some(MAIN_SIZES[2]),
             denoise_pools: denoise_pools(),
             plain_pools: Vec::new(),
+            hdr_pools: hdr_pools(),
         }
     }
 }
@@ -365,6 +415,8 @@ struct Graph {
     /// 3D noise reduction is on: proc output 0 is the compressed reference path and the main encoder
     /// reads it, so the main stream stays the full sensor frame.
     denoise: bool,
+    /// The two-frame HDR graph: its own pools, and a main stream of at most 1920x1440 at 15 fps.
+    hdr: bool,
     cap_dim: Dim,
     cap_fps: u32,
 }
@@ -389,6 +441,7 @@ impl Graph {
         cfg: &PipelineConfig,
         main: Option<&EncSpec>,
         denoise: bool,
+        hdr: bool,
         keep_going: &mut dyn FnMut() -> bool,
     ) -> Result<bool, Error> {
         // Record each successful acquisition before observing cancellation again.
@@ -407,8 +460,18 @@ impl Graph {
         }
         // The reference frame must be the processor's input size and the main encoder cannot scale, so
         // only a full-size main stream can have it; anything else runs the plain graph.
-        let denoise = denoise && streams[0].dim == cfg.cap.dim;
-        if !denoise && main.is_some() {
+        let denoise = denoise && !hdr && streams[0].dim == cfg.cap.dim;
+        self.hdr = hdr;
+        if hdr {
+            let capped = hdr_graph_main(streams[0]);
+            if capped != streams[0] {
+                eprintln!(
+                    "main stream: HDR runs at most {HDR_MAX_WIDTH} wide and {HDR_MAX_FPS} fps; running {}x{} {} fps",
+                    capped.dim.w, capped.dim.h, capped.fps
+                );
+                streams[0] = capped;
+            }
+        } else if !denoise && main.is_some() {
             let capped = plain_graph_main(streams[0]);
             if capped != streams[0] {
                 eprintln!(
@@ -419,7 +482,9 @@ impl Graph {
             }
         }
         let single = [cfg.cap.pool];
-        let pools: &[MemPool] = if denoise {
+        let pools: &[MemPool] = if hdr {
+            &cfg.hdr_pools
+        } else if denoise {
             &cfg.denoise_pools
         } else if !cfg.plain_pools.is_empty() {
             &cfg.plain_pools
@@ -740,7 +805,7 @@ where
     };
     let mut g = Graph::default();
     let ran = (|| {
-        g.build(hw, cfg, None, false, &mut || true)?;
+        g.build(hw, cfg, None, false, false, &mut || true)?;
         let start = hw.now_ms();
         let end = start + u64::from(seconds) * 1000;
         let paths = g.enc.clone();
@@ -787,7 +852,7 @@ where
     };
     let mut g = Graph::default();
     let ran = (|| {
-        if !g.build(hw, cfg, None, false, keep_going)? {
+        if !g.build(hw, cfg, None, false, false, keep_going)? {
             return Ok(());
         }
         let paths = g.enc.clone();
@@ -904,6 +969,7 @@ where
             cfg,
             main.as_ref(),
             initial.denoise == Some(true),
+            initial.hdr == Some(true),
             keep_going,
         )? || !keep_going()
         {
@@ -971,7 +1037,8 @@ where
         let mut snapshot_until: Option<u64> = None;
         // A graph with 3D noise reduction is on trial until both streams have delivered for a while; a start that
         // holds the feature back proves itself the same way.
-        let mut trial = (g.denoise || initial.denoise == Some(false)).then_some(start);
+        let mut trial =
+            (g.denoise || initial.denoise == Some(false) || initial.hdr.is_some()).then_some(start);
         let mut last_key_request: Option<u64> = None;
         while keep_going() {
             if let Some(e) = jpeg {
@@ -1061,13 +1128,15 @@ where
                     // The plain graph runs a capped frame rate; the persisted wish stays as the user set it.
                     let spec = if g.denoise {
                         want.spec()
+                    } else if g.hdr {
+                        hdr_graph_main(want.spec())
                     } else {
                         plain_graph_main(want.spec())
                     };
-                    if spec.fps != want.fps {
+                    if spec.fps != want.fps || spec.dim != want.dim {
                         eprintln!(
-                            "main stream: {} fps needs 3D noise reduction at this size; running {} fps",
-                            want.fps, spec.fps
+                            "main stream: {}x{} {} fps is not available in this graph; running {}x{} {} fps",
+                            want.dim.w, want.dim.h, want.fps, spec.dim.w, spec.dim.h, spec.fps
                         );
                     }
                     let unchanged =
@@ -1083,7 +1152,7 @@ where
                         }
                     }
                     // A capped request that changes nothing is still reported, so its state shows what runs.
-                    if !unchanged || spec.fps != want.fps {
+                    if !unchanged || spec.fps != want.fps || spec.dim != want.dim {
                         tuner.report(Tuned::Main {
                             applied: MainStream::of(&g.main.unwrap_or(cfg.streams[0])),
                             refused,

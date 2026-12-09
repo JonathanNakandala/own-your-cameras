@@ -17,12 +17,23 @@ pub mod sys;
 
 /// A capture format other than the daemon's own, for experiments on a camera (`cam serve --diagnostic --sensor`):
 /// the sensor mode number (`None` is the driver's choice), the raw pixel format word, extra capture control
-/// functions and the capture size. Never set in production.
+/// functions and the capture size. Production sets it only for the HDR graph ([`SensorOverride::HDR`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SensorOverride {
     pub mode: Option<u32>,
     pub pxlfmt: u32,
     pub cap_func: u32,
+}
+
+impl SensorOverride {
+    /// Two-frame HDR: the driver's own mode choice (the stagger mode for two frames at 30 fps), 12-bit raw in the
+    /// processor's compressed form (NRX, a third less memory than 10-bit raw) and the capture function that
+    /// fuses the pair (`docs/hardware/wdr-and-lens-correction.md`).
+    pub const HDR: Self = Self {
+        mode: None,
+        pxlfmt: 0xf20c_0000,
+        cap_func: 0x1000,
+    };
 }
 
 static SENSOR_OVERRIDE: std::sync::Mutex<Option<SensorOverride>> = std::sync::Mutex::new(None);

@@ -517,10 +517,9 @@ fn profile_names_follow_the_profile_table_and_every_member_is_a_valid_main_strea
         assert_eq!(p.name, *name);
         for (key, text) in p.set {
             let s = spec(key).unwrap_or_else(|| panic!("{}: no setting {key}", p.name));
-            assert_eq!(
-                s.group,
-                Group::MainStream,
-                "{}: {key} is applied live",
+            assert!(
+                matches!(s.group, Group::MainStream | Group::Startup),
+                "{}: {key} is not a main stream setting",
                 p.name
             );
             assert_ne!(*key, PROFILE_KEY);

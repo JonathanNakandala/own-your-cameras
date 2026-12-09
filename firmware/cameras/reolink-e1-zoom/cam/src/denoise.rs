@@ -24,12 +24,16 @@ use std::path::{Path, PathBuf};
 
 /// Where production keeps the marker (a RAM-only diagnostic run uses `/mnt/tmp`).
 pub const MARKER: &str = "/mnt/para/cam-3dnr.trial";
+/// The marker of the HDR graph's trial.
+pub const HDR_MARKER: &str = "/mnt/para/cam-hdr.trial";
 /// Starts in a row that may fail to prove healthy before the feature is held back for one start.
 pub const MAX_UNPROVEN: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trial {
     path: PathBuf,
+    /// What the trial is of, for the log: "3D noise reduction" or "HDR".
+    what: &'static str,
 }
 
 /// What this start does about 3D noise reduction.
@@ -46,7 +50,18 @@ pub enum Decision {
 
 impl Trial {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            what: "3D noise reduction",
+        }
+    }
+
+    /// The same trial for the two-frame HDR graph, with its own marker ([`HDR_MARKER`]).
+    pub fn hdr(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            what: "HDR",
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -69,7 +84,8 @@ impl Trial {
             if self.path.exists() {
                 match fs::remove_file(&self.path) {
                     Ok(()) => eprintln!(
-                        "denoise: 3D noise reduction is off; the failed-trial marker is cleared"
+                        "denoise: {} is off; the failed-trial marker is cleared",
+                        self.what
                     ),
                     Err(e) => eprintln!("denoise: cannot clear {}: {e}", self.path.display()),
                 }
@@ -78,15 +94,16 @@ impl Trial {
         }
         if !full_size_main {
             eprintln!(
-                "denoise: 3D noise reduction needs the 2592x1944 main stream; running without it"
+                "denoise: {} needs the 2592x1944 main stream; running without it",
+                self.what
             );
             return Decision::Plain;
         }
         let unproven = self.unproven();
         if unproven >= MAX_UNPROVEN {
             eprintln!(
-                "denoise: the last {unproven} starts with 3D noise reduction never proved healthy; running \
-                 without it this time"
+                "denoise: the last {unproven} starts with {} never proved healthy; running without it this time",
+                self.what
             );
             return Decision::Held;
         }
@@ -94,8 +111,9 @@ impl Trial {
             Ok(()) => Decision::Trial,
             Err(e) => {
                 eprintln!(
-                    "denoise: cannot write {}: {e}; running without 3D noise reduction",
-                    self.path.display()
+                    "denoise: cannot write {}: {e}; running without {}",
+                    self.path.display(),
+                    self.what
                 );
                 Decision::Plain
             }
@@ -105,7 +123,7 @@ impl Trial {
     /// The trial is proven: both streams delivered long enough.
     pub fn finish(&self) {
         match fs::remove_file(&self.path) {
-            Ok(()) => eprintln!("denoise: 3D noise reduction proven healthy"),
+            Ok(()) => eprintln!("denoise: {} proven healthy", self.what),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => eprintln!("denoise: cannot clear {}: {e}", self.path.display()),
         }
@@ -114,7 +132,7 @@ impl Trial {
     /// A held-back start ran healthy without the feature: let the next start try it once more.
     pub fn allow_another(&self) {
         match self.write(MAX_UNPROVEN - 1) {
-            Ok(()) => eprintln!("denoise: the next start tries 3D noise reduction again"),
+            Ok(()) => eprintln!("denoise: the next start tries {} again", self.what),
             Err(e) => eprintln!("denoise: cannot write {}: {e}", self.path.display()),
         }
     }

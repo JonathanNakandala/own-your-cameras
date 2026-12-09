@@ -41,7 +41,7 @@ this table identical to the code).
 | `af_watch_drop` | Autofocus watchdog drop | Lens | number | 20…90 % | 60 | live |
 | `af_move_drop` | Autofocus move drop | Lens | number | 50…99 % | 80 | live |
 | `af_climb_drop` | Autofocus climb drop | Lens | number | 1…20 % | 2 | live |
-| `main_profile` | Main profile | Main stream | select | Custom, 30 fps VBR, Detail 15 fps CBR, Low bandwidth | Custom | main path restart (≤ 2 s) |
+| `main_profile` | Main profile | Main stream | select | Custom, 30 fps VBR, Detail 15 fps CBR, Low bandwidth, HDR 15 fps | Custom | main path restart (≤ 2 s) |
 | `main_bitrate` | Main bitrate | Main stream | number | 256…8192 kbps | 6144 | main path restart (≤ 2 s) |
 | `main_resolution` | Main resolution | Main stream | select | 2592x1944, 1920x1440, 1280x960 | 2592x1944 | main path restart (≤ 2 s) |
 | `main_fps` | Main frame rate | Main stream | number | 5…30 fps | 30 | main path restart (≤ 2 s) |
@@ -66,6 +66,7 @@ this table identical to the code).
 | `main_deblock_alpha` | Main deblocking alpha | Main stream | number | -12…12 | 0 | main path restart (≤ 2 s) |
 | `main_deblock_beta` | Main deblocking beta | Main stream | number | -12…12 | 0 | main path restart (≤ 2 s) |
 | `isp_3dnr` | 3D noise reduction | Picture | switch | ON/OFF | ON | after reboot |
+| `main_hdr` | HDR | Picture | switch | ON/OFF | OFF | after reboot |
 | `sub_codec` | Sub codec | Picture | select | H.264, H.265 | H.264 | after reboot |
 | `sub_rate_mode` | Sub rate control | Picture | select | CBR, VBR | CBR | after reboot |
 | `isp_brightness` | Brightness | Picture | number | 0…200 | stock `0_isp.cfg` `brightness` (else 100) | live, with readback |
@@ -94,10 +95,29 @@ at every load and change, and choosing **Custom** itself changes nothing.
 | 30 fps VBR | 2592x1944 | 30 | H.265 | VBR | 1500 kbps |
 | Detail 15 fps CBR | 2592x1944 | 15 | H.265 | CBR | 4500 kbps |
 | Low bandwidth | 1280x960 | 15 | H.265 | VBR | 800 kbps |
+| HDR 15 fps | 1920x1440 | 15 | H.265 | CBR | 6000 kbps, HDR on |
 
 These are starting points: the first is the setting in use on the test camera, the second is the detail knee measured
-below, the third has not been measured. Profiles hold live settings only. What needs a restart of the graph (3D noise
-reduction, and later two-frame HDR and lens correction) is not part of one yet.
+below, the third has not been measured, the fourth is the HDR graph as measured (below). The others set `main_hdr`
+off, so choosing one of them leaves HDR. Everything in a profile but `main_hdr` applies at once; `main_hdr` is read when
+the graph is built, so a profile that changes it takes effect at the next start (press Reboot).
+
+## HDR (`main_hdr`)
+
+Two exposures of the sensor fused into one picture (`docs/hardware/wdr-and-lens-correction.md`, "Two-frame HDR
+experiment"): more shadow and window detail in a night scene, no crushed blacks. The graph differs from the plain one:
+
+| | plain graph | HDR graph |
+|---|---|---|
+| sensor | one frame, 30 fps | two frames (stagger mode), one picture from each pair, 15 pictures/s |
+| raw format | 10-bit | 12-bit compressed (NRX), a third less memory |
+| memory | one pool of 4 sensor-size blocks | raw 2 x 8.6 MB, main output 3 x 4.2 MB, sub and snapshots 2 x 1.9 MB |
+| main stream | up to 2592x1944 | at most 1920x1440 at 15 fps; a larger request runs 1920x1440 |
+| 3D noise reduction | with the full-size main stream | none (the graph is the plain one) |
+
+It is read at the start, on a trial of its own as 3D noise reduction has one (`/mnt/para/cam-hdr.trial`, [`crate::denoise`]):
+a start counts as unproven until both streams have delivered for three minutes, and after two unproven starts the next
+runs without HDR and, once healthy, the one after tries again. HDR on turns 3D noise reduction off for that start.
 
 ## Main codec and first-run size (`main_codec`)
 

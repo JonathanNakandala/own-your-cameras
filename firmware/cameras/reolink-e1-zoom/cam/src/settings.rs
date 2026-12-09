@@ -192,7 +192,8 @@ pub const TAP_DELAY_DEFAULT_MS: i32 = 500;
 /// The key of the profile select: a named bundle of main stream settings.
 pub const PROFILE_KEY: &str = "main_profile";
 
-/// A named bundle of main stream settings, chosen as one. Only its own settings count: the others stay as they are,
+/// A named bundle of main stream settings, chosen as one (and the start-time ones among them, such as HDR, apply at the
+/// next start). Only its own settings count: the others stay as they are,
 /// so a setting outside the bundle can change without leaving the profile.
 #[derive(Debug, Clone, Copy)]
 pub struct MainProfile {
@@ -212,6 +213,7 @@ pub const PROFILES: &[MainProfile] = &[
             ("main_codec", "H.265"),
             ("main_rate_mode", "VBR"),
             ("main_bitrate", "1500"),
+            ("main_hdr", "OFF"),
         ],
     },
     MainProfile {
@@ -222,6 +224,7 @@ pub const PROFILES: &[MainProfile] = &[
             ("main_codec", "H.265"),
             ("main_rate_mode", "CBR"),
             ("main_bitrate", "4500"),
+            ("main_hdr", "OFF"),
         ],
     },
     MainProfile {
@@ -232,12 +235,30 @@ pub const PROFILES: &[MainProfile] = &[
             ("main_codec", "H.265"),
             ("main_rate_mode", "VBR"),
             ("main_bitrate", "800"),
+            ("main_hdr", "OFF"),
+        ],
+    },
+    MainProfile {
+        name: "HDR 15 fps",
+        set: &[
+            ("main_resolution", "1920x1440"),
+            ("main_fps", "15"),
+            ("main_codec", "H.265"),
+            ("main_rate_mode", "CBR"),
+            ("main_bitrate", "6000"),
+            ("main_hdr", "ON"),
         ],
     },
 ];
 
 /// The profile select's options: [`PROFILES`] after "Custom" (index 0), in step (a test checks it).
-pub const PROFILE_NAMES: &[&str] = &["Custom", "30 fps VBR", "Detail 15 fps CBR", "Low bandwidth"];
+pub const PROFILE_NAMES: &[&str] = &[
+    "Custom",
+    "30 fps VBR",
+    "Detail 15 fps CBR",
+    "Low bandwidth",
+    "HDR 15 fps",
+];
 
 const BASE: &[Setting] = &[
     number(
@@ -611,6 +632,7 @@ const BASE: &[Setting] = &[
         0,
     ),
     switch("isp_3dnr", "3D noise reduction", Group::Startup, true),
+    switch("main_hdr", "HDR", Group::Startup, false),
     select("sub_codec", "Sub codec", Group::Startup, MAIN_CODECS, 0),
     select(
         "sub_rate_mode",
@@ -817,6 +839,12 @@ impl Settings {
     /// the full-size main stream and a clean trial history, `crate::denoise`).
     pub fn denoise(&self) -> bool {
         self.on("isp_3dnr")
+    }
+
+    /// Whether the next start builds the two-frame HDR graph (which has no 3D noise reduction and a main stream of at
+    /// most 1920x1440 at 15 fps, and has its own trial, `crate::denoise`).
+    pub fn hdr(&self) -> bool {
+        self.on("main_hdr")
     }
 
     /// The sub stream's codec and rate control, read at start only (its size and frame rate stay stock's).
@@ -1378,6 +1406,7 @@ impl Owner {
                 audio: Some(s.audio()),
                 main: Some(s.main_stream()),
                 denoise: None,
+                hdr: None,
             },
         ));
         Self {
@@ -1390,12 +1419,29 @@ impl Owner {
 }
 
 impl Owner {
+    /// Decides whether this start runs the two-frame HDR graph (the setting and its own trial marker) and tells the
+    /// media hand-off. Call once, before [`Owner::arm_denoise`] and the media thread: a graph with HDR has no 3D
+    /// noise reduction, so that is left out while HDR is on trial.
+    pub fn arm_hdr(&self, trial: crate::denoise::Trial) -> crate::denoise::Decision {
+        let decision = trial.decide(self.store.settings().hdr(), true);
+        // The capture mode is global to the daemon: the HDR graph's, or the driver's own.
+        hdal::set_sensor_override(
+            (decision == crate::denoise::Decision::Trial).then_some(hdal::SensorOverride::HDR),
+        );
+        match decision {
+            crate::denoise::Decision::Trial => self.media.arm_hdr(trial),
+            crate::denoise::Decision::Held => self.media.arm_held_hdr(trial),
+            crate::denoise::Decision::Plain => {}
+        }
+        decision
+    }
+
     /// Decides whether this start runs 3D noise reduction (the setting, the main size and the trial marker, see
     /// [`crate::denoise`]) and tells the media hand-off. Call once, before the media thread starts.
     pub fn arm_denoise(&self, trial: crate::denoise::Trial) -> crate::denoise::Decision {
         let s = self.store.settings();
         let full = s.main_stream().dim == MAIN_SIZES[0];
-        let decision = trial.decide(s.denoise(), full);
+        let decision = trial.decide(s.denoise() && !self.media.hdr_on_trial(), full);
         match decision {
             crate::denoise::Decision::Trial => self.media.arm_denoise(trial),
             crate::denoise::Decision::Held => self.media.arm_held_denoise(trial),
