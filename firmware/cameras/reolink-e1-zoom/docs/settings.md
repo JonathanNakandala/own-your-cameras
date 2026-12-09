@@ -65,6 +65,8 @@ this table identical to the code).
 | `main_deblock_alpha` | Main deblocking alpha | Main stream | number | -12…12 | 0 | main path restart (≤ 2 s) |
 | `main_deblock_beta` | Main deblocking beta | Main stream | number | -12…12 | 0 | main path restart (≤ 2 s) |
 | `isp_3dnr` | 3D noise reduction | Picture | switch | ON/OFF | ON | after reboot |
+| `sub_codec` | Sub codec | Picture | select | H.264, H.265 | H.264 | after reboot |
+| `sub_rate_mode` | Sub rate control | Picture | select | CBR, VBR | CBR | after reboot |
 | `isp_brightness` | Brightness | Picture | number | 0…200 | stock `0_isp.cfg` `brightness` (else 100) | live, with readback |
 | `isp_contrast` | Contrast | Picture | number | 0…200 | stock `0_isp.cfg` `contrast` (else 100) | live, with readback |
 | `isp_saturation` | Saturation | Picture | number | 0…200 | stock `0_isp.cfg` `saturation` (else 100) | live, with readback |
@@ -222,6 +224,15 @@ room with cats at times (a moving scene was not measured, and motion is where VB
 matter most), a single sample per setting and bitrate, and fidelity scores (VMAF, SSIM) too erratic to rank settings
 in a room where the light and the cats change; they and the raw numbers are in the (git-ignored) harness under
 `captures/quality/`.
+
+## Sub stream codec and rate control (`sub_codec`, `sub_rate_mode`)
+
+The sub stream is 640x480 at 10 fps with a 512 kbit/s target and a key frame every second; only its codec and rate
+control can be changed (after a reboot, like `isp_3dnr`). Defaults stay H.264 and CBR, as before. H.265 with VBR was
+run for 260 s with the main stream retuned twice and the camera panned four times [V]: sub delivered 2600 frames at
+exactly 10.0 fps, longest gap 234 ms, no decode errors, no stall or revert, and averaged 166 kbit/s in a calm room
+(30 times 4 kB key frames at about 16 kB each, P frames about 0.5 kB) against 512 kbit/s with CBR. Players that cannot
+show H.265 live (some browsers and recorders) need H.264 here.
 
 ## Gradual refresh (`main_gdr`)
 

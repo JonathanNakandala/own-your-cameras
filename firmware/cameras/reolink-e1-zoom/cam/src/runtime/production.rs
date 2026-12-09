@@ -334,6 +334,8 @@ pub fn start<B>(
         main.gdr,
         main.slices
     ));
+    let (sub_codec, sub_mode) = owner.store.settings().sub_stream();
+    let media_config = PipelineConfig::e1_zoom().with_sub(sub_codec, sub_mode);
     let media_tuning = Arc::clone(&owner.media);
     hubs.main.on_subscribe_wants_key(media_tuning.key_request());
     let counters = Arc::new(crate::telemetry::StreamCounters::default());
@@ -347,6 +349,7 @@ pub fn start<B>(
         &media_tuning,
         &motion,
         paths.rtsp_port,
+        &media_config,
     );
     let mqtt_config = ready.mqtt;
     let mqtt_health = Arc::clone(&pipeline);
@@ -384,7 +387,7 @@ pub fn start<B>(
             pid: std::process::id(),
             stop,
             hdal,
-            media: PipelineConfig::e1_zoom(),
+            media: media_config,
             hubs,
             audio,
             pcmu,
@@ -729,6 +732,7 @@ pub(crate) fn start_onvif(
     media: &Arc<crate::media_tuning::Handoff>,
     motion: &Arc<crate::mqtt::Motion>,
     rtsp_port: u16,
+    stock: &PipelineConfig,
 ) -> Option<camera_onvif::Service> {
     let port = cfg.onvif.port;
     if port == 0 {
@@ -750,6 +754,7 @@ pub(crate) fn start_onvif(
         identity,
         Arc::clone(media),
         Arc::clone(motion),
+        stock.clone(),
     ));
     match camera_onvif::start(
         camera,

@@ -368,6 +368,13 @@ pub fn diagnostic_with<
         .as_ref()
         .map(|o| std::sync::Arc::clone(&o.media))
         .unwrap_or_default();
+    // The sub stream's codec and rate control are read at start, as in production.
+    let media_config = owner
+        .as_ref()
+        .map(|o| o.store.settings().sub_stream())
+        .map_or_else(PipelineConfig::e1_zoom, |(codec, mode)| {
+            PipelineConfig::e1_zoom().with_sub(codec, mode)
+        });
     let mut plan = d.retunes.clone();
     for (at, pairs) in &d.sets {
         let base = owner.as_ref().map(|o| o.store.settings().clone());
@@ -400,7 +407,14 @@ pub fn diagnostic_with<
     let _onvif = match (&mqtt_config, &onvif_creds) {
         (Some(c), Some(creds)) => {
             crate::runtime::production::start_time(c);
-            crate::runtime::production::start_onvif(c, creds, &media_tuning, &motion, port)
+            crate::runtime::production::start_onvif(
+                c,
+                creds,
+                &media_tuning,
+                &motion,
+                port,
+                &media_config,
+            )
         }
         _ => None,
     };
@@ -437,7 +451,7 @@ pub fn diagnostic_with<
     ));
     let res = pipeline::stream_with_audio(
         &mut backend,
-        &PipelineConfig::e1_zoom(),
+        &media_config,
         &mut || {
             if let Some((listener, cfg)) = server_args.take() {
                 if let (Some(cfg), Some(open), Some(owner), Some(telemetry), Some(motion)) = (

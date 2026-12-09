@@ -377,6 +377,7 @@ fn files_written_before_the_shared_store_load_and_are_rewritten_byte_for_byte() 
                 // The main stream's other settings (codec, refresh, slices, rate control) came later.
                 let legacy = ["main_bitrate = ", "main_fps = ", "main_resolution = "];
                 !(l.starts_with("isp_3dnr = ")
+                    || l.starts_with("sub_")
                     || l.starts_with("main_") && !legacy.iter().any(|k| l.starts_with(k)))
             })
             .map(|l| format!("{l}\n"))

@@ -229,6 +229,16 @@ fn denoise_pools() -> Vec<MemPool> {
 }
 
 impl PipelineConfig {
+    /// The same graph with the sub stream encoded as `codec` under `mode` (its size, frame rate and bitrate stay
+    /// stock's; the bitrate is the target of a variable rate control).
+    pub fn with_sub(mut self, codec: Codec, mode: hdal::enc::RateMode) -> Self {
+        for spec in [&mut self.streams[1], &mut self.envelopes[1]] {
+            spec.codec = codec;
+            spec.tuning.mode = mode;
+        }
+        self
+    }
+
     /// The vendor's encoders (`0_0_enc.cfg`, `0_1_enc.cfg`) without its 16:9 crop: main 1920×1440@15
     /// 1024 kbps (the full 4:3 frame, scaled), sub 640×480@10 512 kbps, one-second GOPs, from the full
     /// 2592×1944@30 sensor frame.

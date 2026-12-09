@@ -171,6 +171,9 @@ pub const MAIN_CODECS: &[&str] = &["H.264", "H.265"];
 const MAIN_CODEC_VALUES: [Codec; 2] = [Codec::H264, Codec::H265];
 /// The main stream's rate controls, in the order of [`MAIN_RATE_MODE_VALUES`].
 pub const MAIN_RATE_MODES: &[&str] = &["CBR", "VBR", "EVBR"];
+/// The sub stream's rate controls (constant or variable bitrate), in the order of [`SUB_RATE_MODE_VALUES`].
+pub const SUB_RATE_MODES: &[&str] = &["CBR", "VBR"];
+const SUB_RATE_MODE_VALUES: [RateMode; 2] = [RateMode::Cbr, RateMode::Vbr];
 const MAIN_RATE_MODE_VALUES: [RateMode; 3] = [RateMode::Cbr, RateMode::Vbr, RateMode::Evbr];
 /// The speeds the AN41908 driver distinguishes (`crate::zoom::ZOOM_SPEEDS`); full range 24 s at 20,
 /// 5.5 s at 80 (measured, `docs/hardware/zoom-focus.md`).
@@ -551,6 +554,14 @@ const BASE: &[Setting] = &[
         0,
     ),
     switch("isp_3dnr", "3D noise reduction", Group::Startup, true),
+    select("sub_codec", "Sub codec", Group::Startup, MAIN_CODECS, 0),
+    select(
+        "sub_rate_mode",
+        "Sub rate control",
+        Group::Startup,
+        SUB_RATE_MODES,
+        0,
+    ),
 ];
 
 static SETTINGS: LazyLock<Vec<Setting>> = LazyLock::new(|| {
@@ -749,6 +760,14 @@ impl Settings {
     /// the full-size main stream and a clean trial history, `crate::denoise`).
     pub fn denoise(&self) -> bool {
         self.on("isp_3dnr")
+    }
+
+    /// The sub stream's codec and rate control, read at start only (its size and frame rate stay stock's).
+    pub fn sub_stream(&self) -> (Codec, RateMode) {
+        (
+            MAIN_CODEC_VALUES[self.choice("sub_codec")],
+            SUB_RATE_MODE_VALUES[self.choice("sub_rate_mode")],
+        )
     }
 
     /// The main stream these settings give once `pairs` (key, value text) are applied to them: a RAM-only way to try

@@ -22,12 +22,17 @@ pub struct E1Onvif {
 }
 
 impl E1Onvif {
-    pub fn new(identity: DeviceIdentity, media: Arc<Handoff>, motion: Arc<Motion>) -> Self {
+    pub fn new(
+        identity: DeviceIdentity,
+        media: Arc<Handoff>,
+        motion: Arc<Motion>,
+        stock: PipelineConfig,
+    ) -> Self {
         Self {
             identity,
             media,
             motion,
-            stock: PipelineConfig::e1_zoom(),
+            stock,
         }
     }
 }
@@ -465,6 +470,7 @@ mod tests {
             DeviceIdentity::default(),
             Arc::new(Handoff::default()),
             Arc::new(Motion::default()),
+            PipelineConfig::e1_zoom(),
         )
     }
 
