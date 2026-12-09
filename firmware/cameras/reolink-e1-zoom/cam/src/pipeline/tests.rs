@@ -1650,3 +1650,46 @@ fn without_hdr_the_graph_does_not_use_the_hdr_pools() {
     run_tuned(&mut hw, &mut tuner, 20).expect("runs");
     assert_ne!(hw.pools, PipelineConfig::e1_zoom().hdr_pools);
 }
+
+#[test]
+fn a_request_for_hdr_tears_the_graph_down_and_builds_it_again_with_the_hdr_pools_and_back() {
+    let mut hw = Fake::default();
+    let mut tuner = Script::new(vec![]);
+    tuner.initial.main = Some(small());
+    tuner.requests = vec![
+        (
+            10,
+            MediaTuning {
+                hdr: Some(true),
+                ..Default::default()
+            },
+        ),
+        (
+            40,
+            MediaTuning {
+                hdr: Some(false),
+                ..Default::default()
+            },
+        ),
+    ];
+    let frames = run_tuned(&mut hw, &mut tuner, 400).expect("runs");
+    assert_eq!(count(&hw, "common_init"), 3, "built three times");
+    assert_eq!(count(&hw, "common_uninit"), 3);
+    assert_eq!(count(&hw, "audio_cap_start"), 3);
+    assert_eq!(count(&hw, "audio_cap_stop"), 3);
+    assert_eq!(count(&hw, "audio_out_start"), 3);
+    // Frames flow after each build.
+    assert!(frames.iter().filter(|f| f.stream == 0).count() > 3);
+    // The last graph is the plain one again.
+    assert_ne!(hw.pools, PipelineConfig::e1_zoom().hdr_pools);
+    let reports: Vec<_> = tuner
+        .reports
+        .iter()
+        .filter(|t| matches!(t, Tuned::Main { at_start: true, .. }))
+        .collect();
+    assert_eq!(
+        reports.len(),
+        3,
+        "each build reports the main stream it runs"
+    );
+}

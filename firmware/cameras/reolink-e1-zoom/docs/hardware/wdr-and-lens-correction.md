@@ -140,6 +140,34 @@ Still to do for production use: a daemon graph with the separate pools and the H
 sensor's: 15 pictures a second at the 30 fps mode); and the interplay with autofocus (all three of SHDR, AF and ETH are
 refused; SHDR with AF worked here).
 
+#### Switching the graph live (no restart)
+
+`cam serve --diagnostic --hdr SECONDS:on|off` asks the media thread to tear the running graph down and build it again
+with or without HDR, in the same process, with the services (RTSP, MQTT, hardware thread, autofocus) left running. Four
+switches in a row, plain to HDR and back twice, on the camera (`CAM_HDAL_REINIT=1`, see below):
+
+| | |
+|---|---|
+| teardown (stop, unbind, close, uninit of every module) | 140-180 ms |
+| request to the first frame of the new graph | 0.86-0.93 s |
+| gap in the recorded main stream | 0.5-0.7 s |
+| main frame rate in every 20 s window | 14.6-15.1 fps, the same before and after |
+| picture | luma range 49..153 on the plain graph, 30..180 with HDR, at each switch, as expected |
+| kernel log | no `new_failed`, no failed buffers; `2-plane-SHDR` selected on each HDR build; the AI net's private buffers are reported "not all freed" at each uninit but reuse the same addresses, so nothing accumulates over four switches |
+| exit | clean (`exit=0`), no crash, no watchdog |
+
+What it took: nothing in the driver. The one obstacle was our own HDAL wrapper (`hdal/src/sys/mod.rs`), which latches
+"one HDAL session per process" and refused a second `hd_common_init` with `HD_ERR_INIT` after the clean uninit
+(`hdr_live1`). The vendor library accepts a second init (it logs `hd_common_init: already init?` and goes on), so the
+latch is released after a clean uninit when `CAM_HDAL_REINIT` is set. Production does not set it, and the latch is not
+released after a failed uninit.
+
+Not tested: more than four switches in a row (a soak of a few hundred would show a slow leak), a switch while a viewer
+is decoding with the sub stream also connected, a switch during an autofocus search, picture controls (brightness,
+sharpness...) after a rebuild (they may need applying again), and the daemon's own workers across a rebuild in
+production (the diagnostic's hardware thread and autofocus kept running and logged normal moves, but production's
+`on_ready`/`on_stopping` contract assumes one graph per process).
+
 ## Lens distortion
 
 The optical barrel distortion at wide is real ([position3d.md](position3d.md)). The stock firmware does not correct it

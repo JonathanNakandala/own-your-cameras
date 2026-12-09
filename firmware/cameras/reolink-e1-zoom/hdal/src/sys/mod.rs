@@ -600,6 +600,12 @@ impl Backend for Sys {
             ioctl_capture::result(|| unsafe { h::hd_common_uninit() }),
         );
         self.common = false;
+        // Experiment (`CAM_HDAL_REINIT`, diagnostic only): a clean uninit gives the session back, to try whether the
+        // vendor library takes a second init in the same process (a live switch of the graph).
+        if result.is_ok() && std::env::var_os("CAM_HDAL_REINIT").is_some() {
+            self.session
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
         result
     }
 }

@@ -961,252 +961,304 @@ where
     let mut speaker: Vec<i16> = Vec::with_capacity(SPEAKER_BACKLOG + SPEAKER_FRAME);
     let (mut speaker_last, mut burst_pushed, mut burst_dropped) = (0u64, 0u64, 0u64);
     let (mut cap, mut out) = (false, false);
-    let initial = tuner.initial();
+    let mut initial = tuner.initial();
+    let denoise_wanted = initial.denoise;
+    let mut rebuilding_since: Option<u64> = None;
     let ran = (|| {
-        let main = initial.main.map(|m| m.spec());
-        if !g.build(
-            hw,
-            cfg,
-            main.as_ref(),
-            initial.denoise == Some(true),
-            initial.hdr == Some(true),
-            keep_going,
-        )? || !keep_going()
-        {
-            return Ok(());
-        }
-        if let Some(applied) = g.main {
-            tuner.report(Tuned::Main {
-                applied: MainStream::of(&applied),
-                refused: g.main_refused.take(),
-                at_start: true,
-                restart_ms: 0,
-            });
-        }
-        let mut tuning = initial.audio.unwrap_or_else(Tuning::stock);
-        let mut refused = None;
-        if let Err(e) = hw.audio_out_start(tuning.speaker_volume) {
-            if tuning.speaker_volume == Tuning::stock().speaker_volume {
-                return Err(e);
-            }
-            refused = Some(e);
-            tuning.speaker_volume = Tuning::stock().speaker_volume;
-            hw.audio_out_start(tuning.speaker_volume)?;
-        }
-        out = true;
-        if !keep_going() {
-            return Ok(());
-        }
-        if let Err(e) = hw.audio_cap_start(&tuning) {
-            let stock = Tuning {
-                speaker_volume: tuning.speaker_volume,
-                ..Tuning::stock()
-            };
-            if tuning == stock {
-                return Err(e);
-            }
-            refused = Some(e);
-            tuning = stock;
-            hw.audio_cap_start(&tuning)?;
-        }
-        cap = true;
-        tuner.report(Tuned::Audio {
-            applied: tuning,
-            refused,
-        });
-        if !keep_going() {
-            return Ok(());
-        }
-        on_ready();
-        // A main stream other than stock, at startup or after a change, is on probation: the stream
-        // it replaced comes back if either stream goes silent.
-        let start = hw.now_ms();
-        let mut last = [start; 2];
-        let mut probation = g
-            .main
-            .filter(|m| *m != cfg.streams[0])
-            .map(|_| (start, cfg.streams[0], true));
-        // The snapshot encoder is polled on its own: whatever goes wrong with it costs snapshots only.
-        let mut jpeg = match g.start_jpeg(hw) {
-            Ok(e) => Some(e),
-            Err(e) => {
-                eprintln!("snapshot: path did not start: {e}");
-                None
-            }
-        };
-        let mut snapshot_until: Option<u64> = None;
-        // A graph with 3D noise reduction is on trial until both streams have delivered for a while; a start that
-        // holds the feature back proves itself the same way.
-        let mut trial =
-            (g.denoise || initial.denoise == Some(false) || initial.hdr.is_some()).then_some(start);
-        let mut last_key_request: Option<u64> = None;
-        while keep_going() {
-            if let Some(e) = jpeg {
-                match hw.videoenc_recv(&[e], 0) {
-                    // The next picture serves everyone waiting; the others are dropped.
-                    Ok(pictures) => {
-                        if let Some(f) = pictures.into_iter().last()
-                            && snapshot_until.take().is_some()
-                        {
-                            tuner.snapshot_done(Ok(f.data));
-                        }
-                    }
-                    Err(err) => {
-                        eprintln!("snapshot: encoder failed, snapshots off: {err}");
-                        jpeg = None;
-                        if snapshot_until.take().is_some() {
-                            tuner.snapshot_done(Err(format!("snapshot: {err}")));
-                        }
-                    }
-                }
-            }
-            for f in hw.videoenc_recv(&g.enc, 10)? {
-                if let Some(t) = last.get_mut(f.stream) {
-                    *t = hw.now_ms();
-                }
-                on_video(f);
-            }
-            if snapshot_until.is_none() && tuner.snapshot_wanted() {
-                if jpeg.is_some() {
-                    snapshot_until = Some(hw.now_ms() + SNAPSHOT_WAIT_MS);
-                } else {
-                    tuner.snapshot_done(Err("snapshot: no snapshot encoder".into()));
-                }
-            } else if snapshot_until.is_some_and(|until| hw.now_ms() > until) {
-                snapshot_until = None;
-                eprintln!("snapshot: no picture in {SNAPSHOT_WAIT_MS} ms");
-                tuner.snapshot_done(Err("snapshot: the encoder delivered no picture".into()));
-            }
-            if let Some((since, fallback, at_start)) = probation {
-                let now = hw.now_ms();
-                let silent = last
-                    .iter()
-                    .any(|t| now.saturating_sub((*t).max(since)) > STALL_REVERT_MS);
-                if silent {
-                    let started = hw.now_ms();
-                    let refused = g.retune_main(hw, &fallback)?;
-                    probation = None;
-                    last = [hw.now_ms(); 2];
-                    tuner.report(Tuned::Main {
-                        applied: MainStream::of(&g.main.unwrap_or(fallback)),
-                        refused: Some(refused.unwrap_or(Error {
-                            step: Step::VideoencRecv,
-                            code: STALLED,
-                        })),
-                        at_start,
-                        restart_ms: hw.now_ms() - started,
-                    });
-                } else if now.saturating_sub(since) > PROBATION_MS {
-                    probation = None;
-                }
-            }
-            if let Some(since) = trial {
-                let now = hw.now_ms();
-                if last
-                    .iter()
-                    .any(|t| now.saturating_sub(*t) > STALL_REVERT_MS)
-                {
-                    trial = Some(now);
-                } else if now.saturating_sub(since) >= TRIAL_PROVEN_MS {
-                    tuner.denoise_proven();
-                    trial = None;
-                }
-            }
-            if g.main.is_some_and(|m| m.gdr.is_some())
-                && last_key_request
-                    .is_none_or(|at| hw.now_ms().saturating_sub(at) >= KEY_REQUEST_GAP_MS)
-                && tuner.key_frame_wanted()
+        // One turn per graph: a request to switch HDR tears the graph down and builds it again here, with the services
+        // that use the media thread left running.
+        'graph: loop {
+            let main = initial.main.map(|m| m.spec());
+            if !g.build(
+                hw,
+                cfg,
+                main.as_ref(),
+                initial.denoise == Some(true),
+                initial.hdr == Some(true),
+                keep_going,
+            )? || !keep_going()
             {
-                last_key_request = Some(hw.now_ms());
-                g.force_main_key(hw)?;
+                return Ok(());
             }
-            if let Some(request) = tuner.next() {
-                if let Some(want) = request.audio {
-                    tuning = retune_audio(hw, tuning, want, &mut cap, tuner)?;
+            if let Some(applied) = g.main {
+                tuner.report(Tuned::Main {
+                    applied: MainStream::of(&applied),
+                    refused: g.main_refused.take(),
+                    at_start: true,
+                    restart_ms: 0,
+                });
+            }
+            let mut tuning = initial.audio.unwrap_or_else(Tuning::stock);
+            let mut refused = None;
+            if let Err(e) = hw.audio_out_start(tuning.speaker_volume) {
+                if tuning.speaker_volume == Tuning::stock().speaker_volume {
+                    return Err(e);
                 }
-                if let Some(want) = request.main {
-                    // The plain graph runs a capped frame rate; the persisted wish stays as the user set it.
-                    let spec = if g.denoise {
-                        want.spec()
-                    } else if g.hdr {
-                        hdr_graph_main(want.spec())
-                    } else {
-                        plain_graph_main(want.spec())
-                    };
-                    if spec.fps != want.fps || spec.dim != want.dim {
-                        eprintln!(
-                            "main stream: {}x{} {} fps is not available in this graph; running {}x{} {} fps",
-                            want.dim.w, want.dim.h, want.fps, spec.dim.w, spec.dim.h, spec.fps
-                        );
-                    }
-                    let unchanged =
-                        g.main.map(|m| MainStream::of(&m)) == Some(MainStream::of(&spec));
-                    let started = hw.now_ms();
-                    let mut refused = None;
-                    if !unchanged {
-                        let previous = g.main.unwrap_or(cfg.streams[0]);
-                        refused = g.retune_main(hw, &spec)?;
-                        if refused.is_none() {
-                            probation = Some((hw.now_ms(), previous, false));
-                            last = [hw.now_ms(); 2];
+                refused = Some(e);
+                tuning.speaker_volume = Tuning::stock().speaker_volume;
+                hw.audio_out_start(tuning.speaker_volume)?;
+            }
+            out = true;
+            if !keep_going() {
+                return Ok(());
+            }
+            if let Err(e) = hw.audio_cap_start(&tuning) {
+                let stock = Tuning {
+                    speaker_volume: tuning.speaker_volume,
+                    ..Tuning::stock()
+                };
+                if tuning == stock {
+                    return Err(e);
+                }
+                refused = Some(e);
+                tuning = stock;
+                hw.audio_cap_start(&tuning)?;
+            }
+            cap = true;
+            tuner.report(Tuned::Audio {
+                applied: tuning,
+                refused,
+            });
+            if !keep_going() {
+                return Ok(());
+            }
+            if let Some(since) = rebuilding_since.take() {
+                eprintln!(
+                    "rebuild: streaming again {} ms after the request",
+                    hw.now_ms() - since
+                );
+            }
+            on_ready();
+            // A main stream other than stock, at startup or after a change, is on probation: the stream
+            // it replaced comes back if either stream goes silent.
+            let start = hw.now_ms();
+            let mut last = [start; 2];
+            let mut probation = g
+                .main
+                .filter(|m| *m != cfg.streams[0])
+                .map(|_| (start, cfg.streams[0], true));
+            // The snapshot encoder is polled on its own: whatever goes wrong with it costs snapshots only.
+            let mut jpeg = match g.start_jpeg(hw) {
+                Ok(e) => Some(e),
+                Err(e) => {
+                    eprintln!("snapshot: path did not start: {e}");
+                    None
+                }
+            };
+            let mut snapshot_until: Option<u64> = None;
+            // A graph with 3D noise reduction is on trial until both streams have delivered for a while; a start that
+            // holds the feature back proves itself the same way.
+            let mut trial = (g.denoise || initial.denoise == Some(false) || initial.hdr.is_some())
+                .then_some(start);
+            let mut last_key_request: Option<u64> = None;
+            let mut rebuild: Option<u64> = None;
+            while keep_going() {
+                if let Some(e) = jpeg {
+                    match hw.videoenc_recv(&[e], 0) {
+                        // The next picture serves everyone waiting; the others are dropped.
+                        Ok(pictures) => {
+                            if let Some(f) = pictures.into_iter().last()
+                                && snapshot_until.take().is_some()
+                            {
+                                tuner.snapshot_done(Ok(f.data));
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("snapshot: encoder failed, snapshots off: {err}");
+                            jpeg = None;
+                            if snapshot_until.take().is_some() {
+                                tuner.snapshot_done(Err(format!("snapshot: {err}")));
+                            }
                         }
                     }
-                    // A capped request that changes nothing is still reported, so its state shows what runs.
-                    if !unchanged || spec.fps != want.fps || spec.dim != want.dim {
+                }
+                for f in hw.videoenc_recv(&g.enc, 10)? {
+                    if let Some(t) = last.get_mut(f.stream) {
+                        *t = hw.now_ms();
+                    }
+                    on_video(f);
+                }
+                if snapshot_until.is_none() && tuner.snapshot_wanted() {
+                    if jpeg.is_some() {
+                        snapshot_until = Some(hw.now_ms() + SNAPSHOT_WAIT_MS);
+                    } else {
+                        tuner.snapshot_done(Err("snapshot: no snapshot encoder".into()));
+                    }
+                } else if snapshot_until.is_some_and(|until| hw.now_ms() > until) {
+                    snapshot_until = None;
+                    eprintln!("snapshot: no picture in {SNAPSHOT_WAIT_MS} ms");
+                    tuner.snapshot_done(Err("snapshot: the encoder delivered no picture".into()));
+                }
+                if let Some((since, fallback, at_start)) = probation {
+                    let now = hw.now_ms();
+                    let silent = last
+                        .iter()
+                        .any(|t| now.saturating_sub((*t).max(since)) > STALL_REVERT_MS);
+                    if silent {
+                        let started = hw.now_ms();
+                        let refused = g.retune_main(hw, &fallback)?;
+                        probation = None;
+                        last = [hw.now_ms(); 2];
                         tuner.report(Tuned::Main {
-                            applied: MainStream::of(&g.main.unwrap_or(cfg.streams[0])),
-                            refused,
-                            at_start: false,
+                            applied: MainStream::of(&g.main.unwrap_or(fallback)),
+                            refused: Some(refused.unwrap_or(Error {
+                                step: Step::VideoencRecv,
+                                code: STALLED,
+                            })),
+                            at_start,
                             restart_ms: hw.now_ms() - started,
                         });
+                    } else if now.saturating_sub(since) > PROBATION_MS {
+                        probation = None;
                     }
                 }
-            }
-            // Raw frames arrive every 21.3 ms, faster than a loop turn can take: drain what the driver's
-            // ten-frame ring holds, or it overruns and drops whole stretches of microphone audio.
-            for _ in 0..AUDIO_BLOCKS_PER_TURN {
-                let Some(f) = hw.audio_cap_recv()? else { break };
-                report.mic_frames += 1;
-                report.mic_samples += f.samples.len() as u64;
-                tuner.hear(crate::ptz::homing::level_dbfs(&f.samples));
-                on_audio(f);
-            }
-            // The talkback mixer emits a 20 ms block whenever its clock is due; take every due block.
-            for _ in 0..AUDIO_BLOCKS_PER_TURN {
-                let Some(pcm) = next_pcm() else { break };
-                speaker.extend(pcm);
-                speaker_last = hw.now_ms();
-            }
-            // The driver plays whole 1,024-sample frames: shorter pushes lose samples at every frame
-            // boundary. A burst's last partial frame is padded once the mixer has gone quiet.
-            if !speaker.len().is_multiple_of(SPEAKER_FRAME)
-                && hw.now_ms().saturating_sub(speaker_last) > 40
-            {
-                speaker.resize(speaker.len().next_multiple_of(SPEAKER_FRAME), 0);
-            }
-            while speaker.len() >= SPEAKER_FRAME {
-                if !hw.audio_out_push(&speaker[..SPEAKER_FRAME])? {
-                    break;
+                if let Some(since) = trial {
+                    let now = hw.now_ms();
+                    if last
+                        .iter()
+                        .any(|t| now.saturating_sub(*t) > STALL_REVERT_MS)
+                    {
+                        trial = Some(now);
+                    } else if now.saturating_sub(since) >= TRIAL_PROVEN_MS {
+                        tuner.denoise_proven();
+                        trial = None;
+                    }
                 }
-                report.speaker_samples += SPEAKER_FRAME as u64;
-                burst_pushed += SPEAKER_FRAME as u64;
-                speaker.drain(..SPEAKER_FRAME);
+                if g.main.is_some_and(|m| m.gdr.is_some())
+                    && last_key_request
+                        .is_none_or(|at| hw.now_ms().saturating_sub(at) >= KEY_REQUEST_GAP_MS)
+                    && tuner.key_frame_wanted()
+                {
+                    last_key_request = Some(hw.now_ms());
+                    g.force_main_key(hw)?;
+                }
+                if let Some(request) = tuner.next() {
+                    if let Some(hdr) = request.hdr.filter(|h| *h != g.hdr) {
+                        initial.main = request.main.or(g.main.map(|m| MainStream::of(&m)));
+                        initial.audio = request.audio.or(Some(tuning));
+                        initial.hdr = Some(hdr);
+                        initial.denoise = if hdr { Some(false) } else { denoise_wanted };
+                        rebuild = Some(hw.now_ms());
+                        break;
+                    }
+                    if let Some(want) = request.audio {
+                        tuning = retune_audio(hw, tuning, want, &mut cap, tuner)?;
+                    }
+                    if let Some(want) = request.main {
+                        // The plain graph runs a capped frame rate; the persisted wish stays as the user set it.
+                        let spec = if g.denoise {
+                            want.spec()
+                        } else if g.hdr {
+                            hdr_graph_main(want.spec())
+                        } else {
+                            plain_graph_main(want.spec())
+                        };
+                        if spec.fps != want.fps || spec.dim != want.dim {
+                            eprintln!(
+                                "main stream: {}x{} {} fps is not available in this graph; running {}x{} {} fps",
+                                want.dim.w, want.dim.h, want.fps, spec.dim.w, spec.dim.h, spec.fps
+                            );
+                        }
+                        let unchanged =
+                            g.main.map(|m| MainStream::of(&m)) == Some(MainStream::of(&spec));
+                        let started = hw.now_ms();
+                        let mut refused = None;
+                        if !unchanged {
+                            let previous = g.main.unwrap_or(cfg.streams[0]);
+                            refused = g.retune_main(hw, &spec)?;
+                            if refused.is_none() {
+                                probation = Some((hw.now_ms(), previous, false));
+                                last = [hw.now_ms(); 2];
+                            }
+                        }
+                        // A capped request that changes nothing is still reported, so its state shows what runs.
+                        if !unchanged || spec.fps != want.fps || spec.dim != want.dim {
+                            tuner.report(Tuned::Main {
+                                applied: MainStream::of(&g.main.unwrap_or(cfg.streams[0])),
+                                refused,
+                                at_start: false,
+                                restart_ms: hw.now_ms() - started,
+                            });
+                        }
+                    }
+                }
+                // Raw frames arrive every 21.3 ms, faster than a loop turn can take: drain what the driver's
+                // ten-frame ring holds, or it overruns and drops whole stretches of microphone audio.
+                for _ in 0..AUDIO_BLOCKS_PER_TURN {
+                    let Some(f) = hw.audio_cap_recv()? else { break };
+                    report.mic_frames += 1;
+                    report.mic_samples += f.samples.len() as u64;
+                    tuner.hear(crate::ptz::homing::level_dbfs(&f.samples));
+                    on_audio(f);
+                }
+                // The talkback mixer emits a 20 ms block whenever its clock is due; take every due block.
+                for _ in 0..AUDIO_BLOCKS_PER_TURN {
+                    let Some(pcm) = next_pcm() else { break };
+                    speaker.extend(pcm);
+                    speaker_last = hw.now_ms();
+                }
+                // The driver plays whole 1,024-sample frames: shorter pushes lose samples at every frame
+                // boundary. A burst's last partial frame is padded once the mixer has gone quiet.
+                if !speaker.len().is_multiple_of(SPEAKER_FRAME)
+                    && hw.now_ms().saturating_sub(speaker_last) > 40
+                {
+                    speaker.resize(speaker.len().next_multiple_of(SPEAKER_FRAME), 0);
+                }
+                while speaker.len() >= SPEAKER_FRAME {
+                    if !hw.audio_out_push(&speaker[..SPEAKER_FRAME])? {
+                        break;
+                    }
+                    report.speaker_samples += SPEAKER_FRAME as u64;
+                    burst_pushed += SPEAKER_FRAME as u64;
+                    speaker.drain(..SPEAKER_FRAME);
+                }
+                // A full hardware buffer keeps at most 200 ms waiting; older samples are dropped.
+                let excess = speaker.len().saturating_sub(SPEAKER_BACKLOG);
+                if excess > 0 {
+                    speaker.drain(..excess);
+                    report.speaker_dropped_samples += excess as u64;
+                    burst_dropped += excess as u64;
+                }
+                if burst_pushed + burst_dropped > 0
+                    && hw.now_ms().saturating_sub(speaker_last) > 1000
+                {
+                    eprintln!(
+                        "speaker: burst ended played_ms={} dropped_ms={}",
+                        burst_pushed / 48,
+                        burst_dropped / 48
+                    );
+                    (burst_pushed, burst_dropped) = (0, 0);
+                }
             }
-            // A full hardware buffer keeps at most 200 ms waiting; older samples are dropped.
-            let excess = speaker.len().saturating_sub(SPEAKER_BACKLOG);
-            if excess > 0 {
-                speaker.drain(..excess);
-                report.speaker_dropped_samples += excess as u64;
-                burst_dropped += excess as u64;
+            let Some(began) = rebuild else { break 'graph };
+            eprintln!(
+                "rebuild: tearing the graph down for {}",
+                if initial.hdr == Some(true) {
+                    "HDR"
+                } else {
+                    "the plain graph"
+                }
+            );
+            if cap {
+                if let Err(e) = hw.audio_cap_stop() {
+                    eprintln!("rebuild: audio capture stop: {e}");
+                }
+                cap = false;
             }
-            if burst_pushed + burst_dropped > 0 && hw.now_ms().saturating_sub(speaker_last) > 1000 {
-                eprintln!(
-                    "speaker: burst ended played_ms={} dropped_ms={}",
-                    burst_pushed / 48,
-                    burst_dropped / 48
-                );
-                (burst_pushed, burst_dropped) = (0, 0);
+            if out {
+                if let Err(e) = hw.audio_out_stop() {
+                    eprintln!("rebuild: audio output stop: {e}");
+                }
+                out = false;
             }
+            for e in std::mem::take(&mut g).teardown(hw) {
+                eprintln!("rebuild: teardown: {e}");
+            }
+            hdal::set_sensor_override(
+                (initial.hdr == Some(true)).then_some(hdal::SensorOverride::HDR),
+            );
+            eprintln!("rebuild: torn down after {} ms", hw.now_ms() - began);
+            rebuilding_since = Some(began);
         }
         Ok(())
     })();

@@ -125,6 +125,12 @@ impl Handoff {
         self.state().pending.audio = Some(t);
     }
 
+    /// A live switch of the graph to HDR (`true`) or the plain one (experiment: `cam serve --diagnostic --hdr`): the media
+    /// thread tears the graph down and builds it again.
+    pub fn request_hdr(&self, on: bool) {
+        self.state().pending.hdr = Some(on);
+    }
+
     pub fn request_main(&self, m: MainStream) {
         self.state().pending.main = Some(m);
     }
