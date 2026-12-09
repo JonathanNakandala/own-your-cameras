@@ -207,7 +207,8 @@ pub fn parse(args: &[String]) -> Result<Serve, CliError> {
                     "--set" => d.sets.push(parse_set(v).ok_or_else(usage)?),
                     "--goto" => {
                         let (at, name) = v.split_once(':').ok_or_else(usage)?;
-                        d.goto.push((at.parse().map_err(|_| usage())?, name.to_string()));
+                        d.goto
+                            .push((at.parse().map_err(|_| usage())?, name.to_string()));
                     }
                     _ => return Err(usage()),
                 }
