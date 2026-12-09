@@ -183,6 +183,24 @@ spend less when the picture is calm and then lose the difference:
 So a lower, steadier bill is not the same as the same picture for less: with EVBR the camera's recording or network bill
 drops by half in a calm room and the picture drops with it. Use CBR for a fixed picture, EVBR only to save bits knowingly.
 
+**Moving camera.** A second campaign panned the camera 2000 steps and back four times a minute (about 4 s per move) while
+each setting ran for a minute [V]. Bitrate is the part that measured cleanly; the picture score did not (see below).
+
+| Mode, target kbit/s | average | while moving | once still | busiest second |
+|---|---|---|---|---|
+| CBR 1500 | 1525 | 1487 | 1516 | 1961 |
+| VBR 1500 | 1247 | 1397 | 1106 | 1848 |
+| EVBR 1500 | 1208 | 1505 | 973 | 3885 |
+| CBR 3000 | 2996 | 2951 | 2997 | 3855 |
+| VBR 3000 | 2259 | 2721 | 1871 | 3963 |
+| EVBR 3000 | 1633 | 2364 | 1083 | 3645 |
+
+CBR holds its target. VBR averages 17 to 25 % under it, spending most while the camera moves. EVBR averages 20 to 45 %
+under, drops to about a third of the target once the picture is still, and its busiest second reached 2.6 times a
+1500 kbit/s target. For a mobile link that means a lower average but peaks above the target, so a link sized for the
+target needs CBR. The holds at the two ends of the pan did not return to exactly the same view and focus (the reference
+slots scored 80 to 150 % against each other), so how much detail each mode kept after a move was not measured.
+
 **The other settings** change the detail kept by this much against the default at the same bitrate (two campaigns, at
 1.5 and 3 Mbit/s; the measurement's own spread is about 3 points, so only a change in the same direction at both
 bitrates, or one of 5 points or more, means something):

@@ -7,7 +7,7 @@ use super::{CliError, OnHdal, Ownership, on_hdal};
 use crate::ownership::Resource;
 use crate::runtime::valid_attempt;
 
-pub const USAGE: &str = "usage: cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]... [--set SECONDS:KEY=VALUE[,KEY=VALUE]...]... [--goto SECONDS:PRESET]";
+pub const USAGE: &str = "usage: cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]... [--set SECONDS:KEY=VALUE[,KEY=VALUE]...]... [--goto SECONDS:PRESET]...";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -23,8 +23,8 @@ pub struct Diagnostic {
     /// settings the run started with, so every main-stream setting can be tried without a broker.
     pub sets: Vec<(u64, Vec<(String, String)>)>,
     /// `--goto 20:Default`: go to the saved preset (the view the camera really watches) that many seconds after the
-    /// run starts, once the motion owner is up.
-    pub goto: Option<(u64, String)>,
+    /// run starts, once the motion owner is up. Repeat it for a path (each move is asked at its own time).
+    pub goto: Vec<(u64, String)>,
 }
 
 /// `SECONDS:key=value[,key=value...]`.
@@ -187,7 +187,7 @@ pub fn parse(args: &[String]) -> Result<Serve, CliError> {
                 config_required: false,
                 retunes: Vec::new(),
                 sets: Vec::new(),
-                goto: None,
+                goto: Vec::new(),
             };
             while let Some(a) = it.next() {
                 if a == "--no-auth" {
@@ -207,7 +207,7 @@ pub fn parse(args: &[String]) -> Result<Serve, CliError> {
                     "--set" => d.sets.push(parse_set(v).ok_or_else(usage)?),
                     "--goto" => {
                         let (at, name) = v.split_once(':').ok_or_else(usage)?;
-                        d.goto = Some((at.parse().map_err(|_| usage())?, name.to_string()));
+                        d.goto.push((at.parse().map_err(|_| usage())?, name.to_string()));
                     }
                     _ => return Err(usage()),
                 }
@@ -403,7 +403,7 @@ pub fn diagnostic_with<
         }
         _ => None,
     };
-    if let Some((at, name)) = d.goto.clone() {
+    for (at, name) in d.goto.clone() {
         let motion = Arc::clone(&motion);
         let started = Instant::now();
         std::thread::spawn(move || {
