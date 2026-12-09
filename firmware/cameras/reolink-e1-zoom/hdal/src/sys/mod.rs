@@ -59,9 +59,28 @@ pub struct Sys {
     mic_gain: Option<audio::MicGain>,
     t0: std::time::Instant,
     cap_fps: u32,
+    /// Experiment only (`--sensor` with the SHDR capture function): the second capture device's control and I/O paths.
+    shdr: [Option<u32>; 2],
     maps: Vec<EncMap>,
     /// The codec each configured encoder path runs, for the frames it returns.
     codecs: Vec<(PathId, crate::enc::Codec)>,
+}
+
+/// The capture function bit that asks for two-frame (staggered) HDR.
+const CAP_FUNC_SHDR: u32 = 0x1000;
+const VCAP1_CTRL: u32 = 0x2001_ffff;
+const VCAP1_IN_0: u32 = 0x2001_0100;
+const VCAP1_OUT_0: u32 = 0x2001_0001;
+
+/// Experiment: also open the second capture device's own paths (the driver may open it itself from `shdr_map`).
+const CAP_FUNC_SECOND_PATHS: u32 = 0x1000_0000;
+
+fn second_paths() -> bool {
+    sensor_override().is_some_and(|o| o.cap_func & CAP_FUNC_SECOND_PATHS != 0)
+}
+
+fn shdr_requested() -> bool {
+    sensor_override().is_some_and(|o| o.cap_func & CAP_FUNC_SHDR != 0)
 }
 
 impl Sys {
@@ -77,6 +96,7 @@ impl Sys {
             mic_gain: None,
             t0: std::time::Instant::now(),
             cap_fps: 30,
+            shdr: [None; 2],
             maps: Vec::new(),
             codecs: Vec::new(),
         }
@@ -285,6 +305,10 @@ impl Backend for Sys {
     fn videocap_set_sensor(&mut self, path: PathId, sensor: &SensorConfig) -> Result<(), Error> {
         self.forward(Step::VideocapSetSensor)?;
         let mut cfg = h::HD_VIDEOCAP_DRV_CONFIG::default();
+        if shdr_requested() {
+            // HD_VIDEOCAP_SHDR_MAP(HD_VIDEOCAP_HDR_SENSOR1, HD_VIDEOCAP_0 | HD_VIDEOCAP_1)
+            cfg.sen_cfg.shdr_map = (0 << 16) | 0b11;
+        }
         let dev = &mut cfg.sen_cfg.sen_dev;
         dev.driver_name = driver_name(&sensor.driver_name);
         dev.if_type = h::HD_COMMON_VIDEO_IN_MIPI_CSI;
@@ -316,7 +340,7 @@ impl Backend for Sys {
             func: h::HD_VIDEOCAP_FUNC_AE
                 | h::HD_VIDEOCAP_FUNC_AWB
                 | h::HD_VIDEOCAP_FUNC_AF
-                | sensor_override().map_or(0, |o| o.cap_func as _),
+                | sensor_override().map_or(0, |o| (o.cap_func & !CAP_FUNC_SECOND_PATHS) as _),
         };
         // SAFETY: `ctl` is a `HD_VIDEOCAP_CTRL`, the struct this param id takes (abi/ table: 4 B).
         check(
@@ -328,7 +352,30 @@ impl Backend for Sys {
                     (&mut ctl as *mut h::HD_VIDEOCAP_CTRL).cast(),
                 )
             }),
-        )
+        )?;
+        if shdr_requested() && second_paths() {
+            let mut second: h::HD_PATH_ID = 0;
+            // SAFETY: `second` is a valid out pointer for the call.
+            check(
+                Step::VideocapSetSensor,
+                ioctl_capture::result(|| unsafe {
+                    h::hd_videocap_open(0, VCAP1_CTRL as _, &mut second)
+                }),
+            )?;
+            self.shdr[0] = Some(second as u32);
+            // SAFETY: as for the first device.
+            check(
+                Step::VideocapSetSensor,
+                ioctl_capture::result(|| unsafe {
+                    h::hd_videocap_set(
+                        second,
+                        h::HD_VIDEOCAP_PARAM_CTRL,
+                        (&mut ctl as *mut h::HD_VIDEOCAP_CTRL).cast(),
+                    )
+                }),
+            )?;
+        }
+        Ok(())
     }
 
     fn videocap_open_io(&mut self) -> Result<PathId, Error> {
@@ -345,6 +392,17 @@ impl Backend for Sys {
                 )
             }),
         )?;
+        if shdr_requested() && second_paths() {
+            let mut second: h::HD_PATH_ID = 0;
+            // SAFETY: `second` is a valid out pointer for the call.
+            check(
+                Step::VideocapOpenIo,
+                ioctl_capture::result(|| unsafe {
+                    h::hd_videocap_open(VCAP1_IN_0 as _, VCAP1_OUT_0 as _, &mut second)
+                }),
+            )?;
+            self.shdr[1] = Some(second as u32);
+        }
         Ok(PathId(path as u32))
     }
 
@@ -360,18 +418,21 @@ impl Backend for Sys {
         cfg.dim.w = dim.w;
         cfg.dim.h = dim.h;
         cfg.pxlfmt = cap_pxlfmt();
-        cfg.out_frame_num = h::HD_VIDEOCAP_SEN_FRAME_NUM_1;
+        cfg.out_frame_num = if shdr_requested() { 2 } else { h::HD_VIDEOCAP_SEN_FRAME_NUM_1 };
         // SAFETY: `cfg` is a `HD_VIDEOCAP_IN`, the struct this param id takes (abi/ table: 24 B).
-        check(
-            Step::VideocapSetIn,
-            ioctl_capture::result(|| unsafe {
-                h::hd_videocap_set(
-                    path.0 as _,
-                    h::HD_VIDEOCAP_PARAM_IN,
-                    (&mut cfg as *mut h::HD_VIDEOCAP_IN).cast(),
-                )
-            }),
-        )
+        for id in std::iter::once(path.0).chain(self.shdr[1]) {
+            check(
+                Step::VideocapSetIn,
+                ioctl_capture::result(|| unsafe {
+                    h::hd_videocap_set(
+                        id as _,
+                        h::HD_VIDEOCAP_PARAM_IN,
+                        (&mut cfg as *mut h::HD_VIDEOCAP_IN).cast(),
+                    )
+                }),
+            )?;
+        }
+        Ok(())
     }
 
     fn videocap_set_out(&mut self, path: PathId, dim: Dim, depth: u32) -> Result<(), Error> {
@@ -382,30 +443,39 @@ impl Backend for Sys {
         cfg.pxlfmt = cap_pxlfmt();
         cfg.depth = depth;
         // SAFETY: `cfg` is a `HD_VIDEOCAP_OUT`, the struct this param id takes (abi/ table: 24 B).
-        check(
-            Step::VideocapSetOut,
-            ioctl_capture::result(|| unsafe {
-                h::hd_videocap_set(
-                    path.0 as _,
-                    h::HD_VIDEOCAP_PARAM_OUT,
-                    (&mut cfg as *mut h::HD_VIDEOCAP_OUT).cast(),
-                )
-            }),
-        )
+        for id in std::iter::once(path.0).chain(self.shdr[1]) {
+            check(
+                Step::VideocapSetOut,
+                ioctl_capture::result(|| unsafe {
+                    h::hd_videocap_set(
+                        id as _,
+                        h::HD_VIDEOCAP_PARAM_OUT,
+                        (&mut cfg as *mut h::HD_VIDEOCAP_OUT).cast(),
+                    )
+                }),
+            )?;
+        }
+        Ok(())
     }
 
     fn videocap_start(&mut self, path: PathId) -> Result<(), Error> {
         self.forward(Step::VideocapStart)?;
         // SAFETY: plain id argument.
-        check(
-            Step::VideocapStart,
-            ioctl_capture::result(|| unsafe { h::hd_videocap_start(path.0 as _) }),
-        )
+        for id in self.shdr[1].into_iter().chain([path.0]) {
+            check(
+                Step::VideocapStart,
+                ioctl_capture::result(|| unsafe { h::hd_videocap_start(id as _) }),
+            )?;
+        }
+        Ok(())
     }
 
     fn videocap_stop(&mut self, path: PathId) -> Result<(), Error> {
         self.owned(Step::VideocapStop)?;
         // SAFETY: plain id argument.
+        if let Some(id) = self.shdr[1] {
+            let _ = ioctl_capture::result(|| unsafe { h::hd_videocap_stop(id as _) });
+        }
         self.cleanup(
             Step::VideocapStop,
             ioctl_capture::result(|| unsafe { h::hd_videocap_stop(path.0 as _) }),
@@ -473,6 +543,9 @@ impl Backend for Sys {
     fn videocap_close(&mut self, path: PathId) -> Result<(), Error> {
         self.owned(Step::VideocapClose)?;
         // SAFETY: plain id argument.
+        for id in self.shdr.iter_mut().filter_map(Option::take) {
+            let _ = ioctl_capture::result(|| unsafe { h::hd_videocap_close(id as _) });
+        }
         self.cleanup(
             Step::VideocapClose,
             ioctl_capture::result(|| unsafe { h::hd_videocap_close(path.0 as _) }),
@@ -538,6 +611,8 @@ const PROC_OUT: [u32; 3] = [
 /// (`hd_videoproc_set`, PARAM_CTRL, 0x396e0 [D]): `0x10000` is 3D noise reduction (flow flag 8, and the only
 /// bit that reads `ref_path_3dnr`), `0x20000` flow flag 1, `0x800000` flow flag 0x80, `0x1000000` flow flag
 /// 0x200. The three others are enabled as stock does; what they switch is not named by any string.
+/// `HD_VIDEOPROC_FUNC_SHDR`: the processor fuses the two exposures (experiment only).
+const PROC_FUNC_SHDR: u32 = 0x0004_0000;
 const FUNC_3DNR: u32 = 0x0001_0000;
 const FUNC_STOCK_COMPANIONS: u32 = 0x0002_0000 | 0x0080_0000 | 0x0100_0000;
 /// `HD_VIDEO_PXLFMT_YUV420_NVX2`, the compressed format of the reference path (libhdal's `NVX2` entry [D]).
@@ -631,6 +706,9 @@ impl EncBackend for Sys {
         cfg.isp_id = 0;
         // the CTRL func below is capped by this maximum
         cfg.ctrl_max.func = h::HD_VIDEOPROC_FUNC_AF;
+        if shdr_requested() {
+            cfg.ctrl_max.func |= PROC_FUNC_SHDR;
+        }
         if denoise {
             cfg.ctrl_max.func |= FUNC_3DNR | FUNC_STOCK_COMPANIONS;
         }
@@ -651,7 +729,7 @@ impl EncBackend for Sys {
         )?;
         // FUNC_AF turns on the VA (sharpness) statistics the kernel AF searches on.
         let mut ctl = h::HD_VIDEOPROC_CTRL {
-            func: h::HD_VIDEOPROC_FUNC_AF,
+            func: h::HD_VIDEOPROC_FUNC_AF | if shdr_requested() { PROC_FUNC_SHDR } else { 0 },
             ..Default::default()
         };
         // SAFETY: `ctl` is a `HD_VIDEOPROC_CTRL`, the struct this param id takes.

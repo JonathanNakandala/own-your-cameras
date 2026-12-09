@@ -90,6 +90,33 @@ What can be set: `IQT_ITEM_WDR_PARAM` is IQ item 45 (744 bytes, the layout of th
 does not carry it yet), `IQT_ITEM_SHDR_PARAM` and `SHDR_MODE`, `SHDR_TONE_LV` (21), and `IQT_ITEM_DR_LEVEL`. The sizes come
 from the table at `nvt_iq.ko .data + 0x5a24`, names from `nvt_isp.ko`.
 
+### Two-frame HDR experiment
+
+`cam serve --diagnostic --sensor MODE,FORMAT,CAPFUNC[,WxH]` can ask for the staggered two-frame mode: a capture function with
+SHDR (`1000`) also sets `out_frame_num` 2, `shdr_map` 3 (`HD_VIDEOCAP_SHDR_MAP(HD_VIDEOCAP_HDR_SENSOR1, HD_VIDEOCAP_0 |
+HD_VIDEOCAP_1)`) and the processor's `HD_VIDEOPROC_FUNC_SHDR` (0x40000); `CAM_DIAG_POOL=BYTES,COUNT` resizes the
+capture pool. What each attempt showed [V], in order:
+
+- Sensor mode numbers given to `--sensor` are the driver's **0-based** `CTL_SEN_MODE_n` values (`MODE_2` is `1`); `2` is
+  `MODE_3`, a one-frame mode, and the capture driver refused it with "output_dest 0x3 not match sensor mode frame num 1".
+  With `auto` and two frames, 2592x1944 at 30 fps or less the driver's own selection picks `MODE_2`
+  (`sen_get_modesel_os05a10`, opennovatek).
+- Opening the second capture device's control and I/O paths ourselves fails (`HD_RESULT -25`, "vdocap1.out[0] cannot open!
+  already open"): `shdr_map` makes the driver open it. One path is enough.
+- With `auto`, `RAW10_SHDR2` (`0x420a0000`), capture function `1000`: the capture runs in SHDR (`vcap/info`: `SHDR 1`,
+  `RAW10s2`, 2 frames; `iq/info`: both SIEs `SHDR`; `isp/info`: `SHDR valid 1`), the processor's two-plane SHDR input is chosen
+  ("in[0].max_fmt=420a0000 select 2-plane-SHDR") and it takes the frames (`PROC` equals `PUSH` on its input).
+- Each two-plane input frame is about two raw frames, so the daemon's 4 x 7.2 MiB pool is too small. With 3 x 13 MB the
+  encoder cannot allocate (`nvtmpp_heap_malloc` wanted 12.1 MB, 10.4 MB free): the 47.5 MiB area does not hold the HDR
+  input, the processor's three outputs and a 1920x1440 encoder together.
+- With 2 x 13 MB, and with the 2592x1456 mode (3 x 9.5 MB), everything starts but **the processor's outputs never run**:
+  each output gets a buffer (`NEW`) and then drops or warns, `PROC` and `PUSH` stay 0, and `hd_videoenc_recv` times out
+  (`-110`). Nothing in the kernel log says why. Not yet tried: the `[SHDR]` tuning block's fusion parameters, the
+  processor pipe mode, and a smaller stream set to free memory.
+
+So the capture side of HDR works from `libhdal`; the unfinished part is the processor's fusion stage. The production
+daemon is unchanged.
+
 ## Lens distortion
 
 The optical barrel distortion at wide is real ([position3d.md](position3d.md)). The stock firmware does not correct it
