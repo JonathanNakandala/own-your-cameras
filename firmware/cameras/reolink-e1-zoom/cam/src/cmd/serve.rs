@@ -7,7 +7,7 @@ use super::{CliError, OnHdal, Ownership, on_hdal};
 use crate::ownership::Resource;
 use crate::runtime::valid_attempt;
 
-pub const USAGE: &str = "usage: cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]... [--set SECONDS:KEY=VALUE[,KEY=VALUE]...]... [--goto SECONDS:PRESET]...";
+pub const USAGE: &str = "usage: cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]... [--set SECONDS:KEY=VALUE[,KEY=VALUE]...]... [--goto SECONDS:PRESET]... [--sensor MODE,RAWBITS,CAPFUNC[,WxH]]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -25,6 +25,43 @@ pub struct Diagnostic {
     /// `--goto 20:Default`: go to the saved preset (the view the camera really watches) that many seconds after the
     /// run starts, once the motion owner is up. Repeat it for a path (each move is asked at its own time).
     pub goto: Vec<(u64, String)>,
+    /// `--sensor MODE,RAWBITS,CAPFUNC[,WxH]`: another sensor mode, raw format, capture functions and capture size than
+    /// the daemon's own (`auto,10,0` is the daemon's), to compare what the sensor delivers.
+    pub sensor: Option<(hdal::SensorOverride, Option<hdal::Dim>)>,
+}
+
+/// `MODE,RAWBITS,CAPFUNC[,WxH]`: MODE `auto` or a number, RAWBITS 10 or 12 (or a pixel format word in hex, `0x...`),
+/// CAPFUNC the extra capture functions in hex.
+pub fn parse_sensor(text: &str) -> Option<(hdal::SensorOverride, Option<hdal::Dim>)> {
+    let mut it = text.split(',');
+    let mode = match it.next()? {
+        "auto" => None,
+        n => Some(n.parse().ok()?),
+    };
+    let pxlfmt = match it.next()? {
+        "10" => 0x410a_0000,
+        "12" => 0x410c_0000,
+        h => u32::from_str_radix(h.strip_prefix("0x")?, 16).ok()?,
+    };
+    let cap_func = u32::from_str_radix(it.next()?.trim_start_matches("0x"), 16).ok()?;
+    let dim = match it.next() {
+        None => None,
+        Some(wh) => {
+            let (w, h) = wh.split_once('x')?;
+            Some(hdal::Dim {
+                w: w.parse().ok()?,
+                h: h.parse().ok()?,
+            })
+        }
+    };
+    Some((
+        hdal::SensorOverride {
+            mode,
+            pxlfmt,
+            cap_func,
+        },
+        dim,
+    ))
 }
 
 /// `SECONDS:key=value[,key=value...]`.
@@ -188,6 +225,7 @@ pub fn parse(args: &[String]) -> Result<Serve, CliError> {
                 retunes: Vec::new(),
                 sets: Vec::new(),
                 goto: Vec::new(),
+                sensor: None,
             };
             while let Some(a) = it.next() {
                 if a == "--no-auth" {
@@ -205,6 +243,7 @@ pub fn parse(args: &[String]) -> Result<Serve, CliError> {
                     }
                     "--retune" => d.retunes.push(parse_retune(v).ok_or_else(usage)?),
                     "--set" => d.sets.push(parse_set(v).ok_or_else(usage)?),
+                    "--sensor" => d.sensor = Some(parse_sensor(v).ok_or_else(usage)?),
                     "--goto" => {
                         let (at, name) = v.split_once(':').ok_or_else(usage)?;
                         d.goto
@@ -375,6 +414,13 @@ pub fn diagnostic_with<
         .map_or_else(PipelineConfig::e1_zoom, |(codec, mode)| {
             PipelineConfig::e1_zoom().with_sub(codec, mode)
         });
+    let mut media_config = media_config;
+    if let Some((over, dim)) = d.sensor {
+        hdal::set_sensor_override(Some(over));
+        if let Some(dim) = dim {
+            media_config.cap.dim = dim;
+        }
+    }
     let mut plan = d.retunes.clone();
     for (at, pairs) in &d.sets {
         let base = owner.as_ref().map(|o| o.store.settings().clone());

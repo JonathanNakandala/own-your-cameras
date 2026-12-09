@@ -15,6 +15,28 @@ pub use probe::{ProbeConfig, ProbeError, ProbeOutput, probe_videocap};
 #[cfg(any(target_arch = "arm", test))]
 pub mod sys;
 
+/// A capture format other than the daemon's own, for experiments on a camera (`cam serve --diagnostic --sensor`):
+/// the sensor mode number (`None` is the driver's choice), the raw pixel format word, extra capture control
+/// functions and the capture size. Never set in production.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SensorOverride {
+    pub mode: Option<u32>,
+    pub pxlfmt: u32,
+    pub cap_func: u32,
+}
+
+static SENSOR_OVERRIDE: std::sync::Mutex<Option<SensorOverride>> = std::sync::Mutex::new(None);
+
+/// Sets (or clears) the experiment above for every capture path opened afterwards.
+pub fn set_sensor_override(value: Option<SensorOverride>) {
+    *SENSOR_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = value;
+}
+
+#[cfg(any(target_arch = "arm", test))]
+pub(crate) fn sensor_override() -> Option<SensorOverride> {
+    *SENSOR_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// An HDAL path id returned by `hd_*_open`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PathId(pub u32);

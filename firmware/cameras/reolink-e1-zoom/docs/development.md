@@ -38,7 +38,7 @@ A RAM session leaves nothing behind. Never run the production `cam serve --attem
 
 ```
 cam self-test | probe-videocap | dump [--seconds N] [--out DIR]
-cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]... [--set SECONDS:KEY=VALUE[,KEY=VALUE]...]... [--goto SECONDS:PRESET]...
+cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]... [--set SECONDS:KEY=VALUE[,KEY=VALUE]...]... [--goto SECONDS:PRESET]... [--sensor MODE,RAWBITS,CAPFUNC[,WxH]]
 cam preflight
 cam health-watch --attempt TOKEN --pid PID [--dir DIR]
 cam ptz [--dev PATH] [--cfg PATH] home | move <pan> <tilt> | stop | preset <n>

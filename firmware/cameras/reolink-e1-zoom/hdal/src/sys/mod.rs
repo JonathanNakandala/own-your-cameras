@@ -20,6 +20,13 @@ use test_ffi as h;
 
 use crate::enc::{EncBackend, EncFrame, EncSpec};
 use crate::frc_ratio;
+
+use crate::sensor_override;
+
+/// The raw format of the capture path: RAW10 unless an experiment says otherwise.
+fn cap_pxlfmt() -> h::HD_VIDEO_PXLFMT {
+    sensor_override().map_or(h::HD_VIDEO_PXLFMT_RAW10, |o| o.pxlfmt as _)
+}
 use crate::{
     Backend, Dim, Error, MemPool, PathId, SensorConfig, Step, VideoCapSysCaps, VideoCapSysInfo,
 };
@@ -306,7 +313,10 @@ impl Backend for Sys {
         // Without the 3A functions on the control path the ISP logs `force disable AE/AWB` every frame, the
         // exposure never adapts and the kernel AF never runs. The SDK samples set this right after the driver.
         let mut ctl = h::HD_VIDEOCAP_CTRL {
-            func: h::HD_VIDEOCAP_FUNC_AE | h::HD_VIDEOCAP_FUNC_AWB | h::HD_VIDEOCAP_FUNC_AF,
+            func: h::HD_VIDEOCAP_FUNC_AE
+                | h::HD_VIDEOCAP_FUNC_AWB
+                | h::HD_VIDEOCAP_FUNC_AF
+                | sensor_override().map_or(0, |o| o.cap_func as _),
         };
         // SAFETY: `ctl` is a `HD_VIDEOCAP_CTRL`, the struct this param id takes (abi/ table: 4 B).
         check(
@@ -341,13 +351,15 @@ impl Backend for Sys {
     fn videocap_set_in(&mut self, path: PathId, dim: Dim, fps: u32) -> Result<(), Error> {
         self.forward(Step::VideocapSetIn)?;
         let mut cfg = h::HD_VIDEOCAP_IN::default();
-        cfg.sen_mode = h::HD_VIDEOCAP_SEN_MODE_AUTO;
+        cfg.sen_mode = sensor_override()
+            .and_then(|o| o.mode)
+            .map_or(h::HD_VIDEOCAP_SEN_MODE_AUTO, |m| m as _);
         // HD_VIDEO_FRC_RATIO(dst_fr, src_fr) = MAKE_UINT16_UINT16: dst in the high half.
         cfg.frc = (fps << 16) | 1;
         self.cap_fps = fps;
         cfg.dim.w = dim.w;
         cfg.dim.h = dim.h;
-        cfg.pxlfmt = h::HD_VIDEO_PXLFMT_RAW10;
+        cfg.pxlfmt = cap_pxlfmt();
         cfg.out_frame_num = h::HD_VIDEOCAP_SEN_FRAME_NUM_1;
         // SAFETY: `cfg` is a `HD_VIDEOCAP_IN`, the struct this param id takes (abi/ table: 24 B).
         check(
@@ -367,7 +379,7 @@ impl Backend for Sys {
         let mut cfg = h::HD_VIDEOCAP_OUT::default();
         cfg.dim.w = dim.w;
         cfg.dim.h = dim.h;
-        cfg.pxlfmt = h::HD_VIDEO_PXLFMT_RAW10;
+        cfg.pxlfmt = cap_pxlfmt();
         cfg.depth = depth;
         // SAFETY: `cfg` is a `HD_VIDEOCAP_OUT`, the struct this param id takes (abi/ table: 24 B).
         check(
@@ -624,7 +636,7 @@ impl EncBackend for Sys {
         }
         cfg.in_max.dim.w = cap_dim.w;
         cfg.in_max.dim.h = cap_dim.h;
-        cfg.in_max.pxlfmt = h::HD_VIDEO_PXLFMT_RAW10;
+        cfg.in_max.pxlfmt = cap_pxlfmt();
         cfg.in_max.frc = frc_ratio(1, 1);
         // SAFETY: `cfg` is a `HD_VIDEOPROC_DEV_CONFIG`, the struct this param id takes.
         check(

@@ -60,10 +60,11 @@ How the stock switches HDR (`device` 0x94084 and neighbours [D]):
   "not support hdr..." when debug output is on.
 - With it 1, a change of the HDR mode stores the new mode in the media context, requests a frame drop, waits for the
   encoder threads to stop, and rebuilds the graph: it is a restart of the whole media path, not a live toggle.
-- Two flag files in `/mnt/tmp` choose the capture's pixel format on the way [D]: `builtin_hdr` present gives
-  `0xf10c0000`, absent gives `0xf20c0000` (the `0xf1`/`0xf2` top byte reads as frame count 1 or 2 and `0c` as 12 bits;
-  not decoded against a header). `switch_hdr_not_reset` skips part of the reset. `enable_hdr` and `disable_hdr` are
-  debug triggers.
+- Two flag files in `/mnt/tmp` choose a raw pixel-format word on the way [D]: `builtin_hdr` present gives `0xf10c0000`,
+  absent gives `0xf20c0000`. These are **compressed-raw formats, not frame counts** [V]: asked for on the capture path
+  they fail at `hd_videocap_start` (`HD_RESULT -35`) with the kernel message "SIE1 NOT support RAW compression", so the
+  sensor path the daemon uses cannot take them. `switch_hdr_not_reset` skips part of the reset. `enable_hdr` and
+  `disable_hdr` are debug triggers.
 - The capture then gets `HD_VIDEOCAP_FUNC_SHDR` and `VENDOR_VIDEOCAP_PARAM_BUILTIN_HDR`, the AE target (`AET_ITEM_SHDR`,
   with its own target-luma table for HDR) and the ISP loads the `_hdr` tuning file.
 
@@ -74,6 +75,25 @@ reports `PROC func.(h): 20C`, the same plus the geometric-correction bit (0x200)
 same `03830000` as stock's. Why the bit is set, and whether the 10-bit mode is the sensor's built-in HDR or a plain
 10-bit readout, is not known. It is the first thing to settle before touching HDR: 12-bit linear holds more shadow detail
 than 10-bit before the tone curve, so the mode may matter more than any WDR setting.
+
+### Sensor mode comparison on the camera [V]
+
+`cam serve --diagnostic --sensor MODE,RAWBITS,CAPFUNC[,WxH]` (RAM-only) asks for another sensor mode, raw format, capture
+function and capture size; the harness is `captures/quality/scripts/sensor_run.sh`. All runs: the plain graph (no 3D noise
+reduction), 1920x1440 at 15 fps, CBR 6 Mbit/s, the saved Default view, night, 25 s of video.
+
+| Request | Result |
+|---|---|
+| `auto,10,0` (the daemon's) | runs; `RAW10` 2592x1944 |
+| `auto,12,0,2560x1920` (the stock's mode) | runs; `RAW12` 2560x1920; picture within the measurement noise of the 10-bit one (mean luma 91.1 against 91.7, p1/p50/p99 4/73/190 against 4/74/190, noise 5.1 dark and 4.9 mid-tone against 5.1 and 4.7) |
+| `auto,0xf20c0000,1000,2560x1920`, `auto,0xf10c0000,1000,2560x1920` (compressed raw with the HDR function) | `hd_videocap_start` fails, -35 |
+| `auto,12,1000,2560x1920` (HDR function on plain raw) | starts, the capture reports `SHDR 1`, but the ISP logs `SHDR frame number must > 1 (1)` and `Search SHDR SE_ID error`; the picture is black (mean 4) |
+
+So 12-bit against 10-bit capture makes no difference that these measures can see in a dim scene with no highlights. HDR
+is not a switch: the ISP wants two frames per exposure (frame number above 1, with the driver's `shdr_map` set up), which
+the daemon's capture path (one output frame, `shdr_map` 0) does not provide. Whether the OS05A10's type 2 modes deliver
+that is untested. The Default view contains no lamp (only street lights through the glass door; 99.9 % of pixels are
+below 231), so highlight clipping was not exercised.
 
 What can be set: `IQT_ITEM_WDR_PARAM` is IQ item 45 (744 bytes, the layout of the `[WDR]` block; the daemon's allowlist
 does not carry it yet), `IQT_ITEM_SHDR_PARAM` and `SHDR_MODE`, `SHDR_TONE_LV` (21), and `IQT_ITEM_DR_LEVEL`. The sizes come
