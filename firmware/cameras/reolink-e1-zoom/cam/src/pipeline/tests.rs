@@ -1693,3 +1693,25 @@ fn a_request_for_hdr_tears_the_graph_down_and_builds_it_again_with_the_hdr_pools
         "each build reports the main stream it runs"
     );
 }
+
+#[test]
+fn direct_mode_drops_the_raw_pool_and_adds_one_for_the_small_blocks() {
+    let sizes = |p: &[MemPool]| {
+        p.iter()
+            .map(|p| (p.blk_size, p.blk_cnt))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        sizes(&direct_pools(&denoise_pools(), true, false)),
+        [(16_384, 4), (480_000, 3), (1_900_000, 2), (5_800_000, 2)]
+    );
+    assert_eq!(
+        sizes(&direct_pools(&hdr_pools(), false, true)),
+        [(16_384, 4), (4_200_000, 3), (1_900_000, 2)]
+    );
+    let single = [PipelineConfig::e1_zoom().cap.pool];
+    assert_eq!(
+        sizes(&direct_pools(&single, false, false)),
+        [(16_384, 4), (480_000, 3), (1_900_000, 2), (7_558_272, 3)]
+    );
+}

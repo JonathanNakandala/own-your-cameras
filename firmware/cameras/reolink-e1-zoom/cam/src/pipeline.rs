@@ -260,6 +260,27 @@ fn hdr_pools() -> Vec<MemPool> {
     ]
 }
 
+/// The pools of a graph in direct mode (`docs/hardware/direct-mode.md`), made from those of the normal one. No raw
+/// frames are written, so their pool goes: the biggest one with 3D noise reduction (two 6.4 MB frames) and with HDR
+/// (two 8.6 MB two-plane frames). The capture still asks for a few 14 kB blocks, which get a pool of their own so
+/// they do not each occupy a block meant for a picture. The graph with neither has one pool of full frames, which
+/// becomes three of them for the processor's output beside the small pictures'.
+fn direct_pools(normal: &[MemPool], denoise: bool, hdr: bool) -> Vec<MemPool> {
+    let small = MemPool {
+        blk_size: 16_384,
+        blk_cnt: 4,
+    };
+    let mut pools = vec![small];
+    if hdr || denoise {
+        let raw = normal.iter().map(|p| p.blk_size).max().unwrap_or(0);
+        pools.extend(normal.iter().copied().filter(|p| p.blk_size != raw));
+    } else {
+        pools.extend(denoise_pools().into_iter().take(2));
+        pools.extend(normal.iter().map(|p| MemPool { blk_cnt: 3, ..*p }));
+    }
+    pools
+}
+
 /// The widest main stream of the HDR graph.
 const HDR_MAX_WIDTH: u32 = 1920;
 /// The HDR graph makes one picture from two sensor frames: half the sensor's rate.
@@ -420,6 +441,8 @@ struct Graph {
     denoise: bool,
     /// The two-frame HDR graph: its own pools, and a main stream of at most 1920x1440 at 15 fps.
     hdr: bool,
+    /// Built in direct mode ([`hdal::set_direct`]), which the teardown order depends on.
+    direct: bool,
     cap_dim: Dim,
     cap_fps: u32,
 }
@@ -465,6 +488,7 @@ impl Graph {
         // only a full-size main stream can have it; anything else runs the plain graph.
         let denoise = denoise && !hdr && streams[0].dim == cfg.cap.dim;
         self.hdr = hdr;
+        self.direct = hdal::direct();
         if hdr {
             let capped = hdr_graph_main(streams[0]);
             if capped != streams[0] {
@@ -493,6 +517,13 @@ impl Graph {
             &cfg.plain_pools
         } else {
             &single
+        };
+        let resized;
+        let pools = if self.direct {
+            resized = direct_pools(pools, denoise, hdr);
+            &resized[..]
+        } else {
+            pools
         };
         step!(hw.common_init());
         self.common = true;
@@ -721,7 +752,7 @@ impl Graph {
         };
         // The capture stops first, so nothing is produced into a stopped consumer; in direct mode the driver wants the
         // processor stopped before it.
-        let direct = hdal::direct();
+        let direct = self.direct;
         let cap = self.cap_io.filter(|_| self.cap_started);
         if let Some(io) = cap.filter(|_| !direct) {
             note(hw.videocap_stop(io));
@@ -1142,6 +1173,15 @@ where
                 {
                     last_key_request = Some(hw.now_ms());
                     g.force_main_key(hw)?;
+                }
+                // The diagnostic flipped direct mode: the same live rebuild as an HDR change.
+                if hdal::direct() != g.direct {
+                    initial.main = g.main.map(|m| MainStream::of(&m));
+                    initial.audio = Some(tuning);
+                    initial.hdr = Some(g.hdr);
+                    initial.denoise = if g.hdr { Some(false) } else { denoise_wanted };
+                    rebuild = Some(hw.now_ms());
+                    break;
                 }
                 if let Some(request) = tuner.next() {
                     if let Some(hdr) = request.hdr.filter(|h| *h != g.hdr) {

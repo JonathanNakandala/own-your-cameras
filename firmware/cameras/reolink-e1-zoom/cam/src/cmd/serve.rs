@@ -437,6 +437,22 @@ pub fn diagnostic_with<
         hdal::set_direct(true);
         eprintln!("diagnostic: direct mode");
     }
+    // Experiment: `CAM_DIAG_DIRECT_FLIP=SECONDS` turns direct mode on and off at that interval, rebuilding the graph
+    // each time (needs `CAM_HDAL_REINIT`), to compare the two on one view.
+    if let Some(every) = std::env::var("CAM_DIAG_DIRECT_FLIP")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|s| *s > 0)
+    {
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(every));
+                let on = !hdal::direct();
+                eprintln!("diagnostic: direct mode {}", if on { "on" } else { "off" });
+                hdal::set_direct(on);
+            }
+        });
+    }
     if let Some((over, dim)) = d.sensor {
         hdal::set_sensor_override(Some(over));
         if let Some(dim) = dim {

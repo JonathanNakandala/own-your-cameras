@@ -16,19 +16,48 @@ sensor's lines go straight into the processor. Tried on the camera in December 2
 
 | Run | Result |
 | --- | --- |
-| 2592x1944, 15 fps, no 3D noise reduction | 15 fps, picture good, clean exit |
+| 2592x1944, 15 fps, no 3D noise reduction | 15 fps, picture good, clean exit, no failed buffers |
 | 2592x1944, 30 fps, 3D noise reduction | 30 fps, picture good, no failed buffers, clean exit |
+| HDR, 1920x1440, 15 fps | 15 fps, two-frame HDR active (`SHDR 1`, flow `dir_raw`), snapshots work, clean exit |
 
-Each run was about a minute. The capture's status counts frames processed and none pushed to memory.
+The capture's status counts frames processed and none pushed to memory.
 
-**Memory.** With 3D noise reduction the pool of two raw frames (2 × 6.4 MB) was never touched, and only one of the two
-reference buffers (5.8 MB each) was taken. The pools are still sized for the normal graph, so nothing is freed yet. The
-capture still takes two small blocks (14 kB asked each) from whichever pool fits first: without 3D noise reduction, with
-its single pool of large blocks, that cost the processor 46 failed buffer requests, so the pools need a small entry for
-them.
+## Memory
+
+The pools are resized for direct mode (`direct_pools` in `cam/src/pipeline.rs`): the raw-frame pool goes, and the
+capture's few 14 kB blocks get a pool of their own. Without that pool each of them occupies a block meant for a
+picture, which cost the processor 46 failed buffer requests in a minute in the graph without 3D noise reduction.
+
+Free in the graphics memory area, from `/proc/hdal/comm/info`:
+
+| Graph | Normal | Direct, resized pools |
+| --- | --- | --- |
+| 3D noise reduction | 1.5 MB | 14.9 MB |
+| HDR | 0.3 MB | 14.8 MB |
+| neither | not read | 5.6 MB |
+
+HDR in direct mode also takes a 1.9 MB ring buffer (`vdocap0.ctrl.ring_buf`) outside the common pools, for the second
+exposure. With the normal pools left in place there was no room for it and the snapshot encoder failed to start.
+
+## Picture quality
+
+One process flipping between the two every 70 s (`CAM_DIAG_DIRECT_FLIP=70`, a live graph rebuild each time), so the
+camera never moves: 3D noise reduction, 2592x1944 at 30 fps, CBR 4500 kbit/s, autofocus off, three segments of each.
+
+| | Normal | Direct |
+| --- | --- | --- |
+| Temporal noise (median over 16x16 blocks) | 0.784 - 0.798 | 0.777 - 0.796 |
+| Fine detail (mean absolute Laplacian) | 3.94 - 4.11 | 3.92 - 4.11 |
+| Bitrate, kbit/s | 4489 - 4620 | 4589 - 4618 |
+
+No difference beyond what two segments of the same mode show (daylight was changing). Scores:
+`captures/quality/scripts/direct_score.py`. With autofocus on, one segment of six came out sharper than the other five;
+with it off none did, so that was where the search landed after a rebuild.
+
+Not compared: HDR direct against HDR normal, night/IR, moving subjects.
 
 ## Not tested
 
-Resized pools; a long run; HDR (the driver has a direct path for two-frame capture); a live graph rebuild; lens
-correction (the driver refuses digital image stabilisation in direct mode); 30 fps without 3D noise reduction; picture
-quality side by side; autofocus; CPU or temperature differences beyond noise (busy time was about the same).
+A live rebuild between HDR and direct; lens correction (the driver refuses digital image stabilisation in direct mode);
+30 fps without 3D noise reduction; autofocus accuracy; CPU or temperature differences beyond noise (busy time was about
+the same).
