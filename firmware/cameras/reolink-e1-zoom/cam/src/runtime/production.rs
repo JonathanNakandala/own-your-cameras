@@ -330,13 +330,18 @@ pub fn start<B>(
         Box::new(crate::settings::FileDisk::new(paths.presets())),
     );
     crate::crashlog::arm(paths.crash_log());
-    // HDR first: a graph with it has no 3D noise reduction, and the capture mode is global to the daemon.
-    let hdr = owner.arm_hdr(crate::denoise::Trial::hdr(paths.hdr_trial()));
-    let denoise = owner.arm_denoise(crate::denoise::Trial::new(paths.denoise_trial()));
-    let direct = owner.arm_direct(crate::denoise::Trial::direct(paths.direct_trial()));
+    owner.set_trials(crate::media_tuning::Trials {
+        hdr: crate::denoise::Trial::hdr(paths.hdr_trial()),
+        denoise: crate::denoise::Trial::new(paths.denoise_trial()),
+        direct: crate::denoise::Trial::direct(paths.direct_trial()),
+    });
     let main = owner.store.settings().main_stream();
+    let wish = owner.store.settings().graph_wish();
     crate::crashlog::note(&format!(
-        "start {attempt}: {denoise:?} graph, hdr {hdr:?}, direct {direct:?}, main {:?} {}x{} {} fps {} kbit/s gdr={} slices={}",
+        "start {attempt}: wants hdr={} 3dnr={} direct={}, main {:?} {}x{} {} fps {} kbit/s gdr={} slices={}",
+        wish.hdr,
+        wish.denoise,
+        wish.direct,
         main.codec,
         main.dim.w,
         main.dim.h,

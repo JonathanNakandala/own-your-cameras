@@ -41,7 +41,7 @@ exposure. With the normal pools left in place there was no room for it and the s
 
 ## Picture quality
 
-One process flipping between the two every 70 s (`CAM_DIAG_DIRECT_FLIP=70`, a live graph rebuild each time), so the
+One process flipping between the two every 70 s (a diagnostic flip, a live graph rebuild each time), so the
 camera never moves: 3D noise reduction, 2592x1944 at 30 fps, CBR 4500 kbit/s, autofocus off, three segments of each.
 
 | | Normal | Direct |

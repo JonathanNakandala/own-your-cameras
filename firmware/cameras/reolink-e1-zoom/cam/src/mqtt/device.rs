@@ -457,8 +457,9 @@ impl<B: Bus, I: Isp, H: Hw, O: Platform> Device<B, I, H, O> {
                 self.media.request_audio(s.audio());
                 Ok(())
             }
-            Group::MainStream => {
-                self.media.request_main(s.main_stream());
+            // One request for both: the profile select changes settings of either kind.
+            Group::MainStream | Group::Graph => {
+                self.media.request_video(s.main_stream(), s.graph_wish());
                 Ok(())
             }
             Group::Orientation => s
@@ -990,6 +991,8 @@ impl<B: Bus + Send, I: Isp + Send, H: Hw + Send, O: Platform> Hardware for Devic
         }
         // Audio and main-stream states are what the media thread reports it runs.
         let (audio, main) = self.media.applied();
+        // While a change is on its way the settings are shown, not the stream being replaced.
+        let main = main.filter(|_| !self.media.switching());
         let shown = self
             .store
             .settings()

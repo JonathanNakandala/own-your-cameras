@@ -142,9 +142,10 @@ refused; SHDR with AF worked here).
 
 #### Switching the graph live (no restart)
 
-`cam serve --diagnostic --hdr SECONDS:on|off` asks the media thread to tear the running graph down and build it again
-with or without HDR, in the same process, with the services (RTSP, MQTT, hardware thread, autofocus) left running. Four
-switches in a row, plain to HDR and back twice, on the camera (`CAM_HDAL_REINIT=1`, see below):
+The media thread tears the running graph down and builds it again with or without HDR, in the same process, with the
+services (RTSP, MQTT, hardware thread, autofocus) left running. This is how the settings now apply
+(`cam serve --diagnostic --set SECONDS:main_hdr=ON` drives it). As first measured, four switches in a row, plain to HDR
+and back twice:
 
 | | |
 |---|---|
@@ -156,11 +157,10 @@ switches in a row, plain to HDR and back twice, on the camera (`CAM_HDAL_REINIT=
 | kernel log | no `new_failed`, no failed buffers; `2-plane-SHDR` selected on each HDR build; the AI net's private buffers are reported "not all freed" at each uninit but reuse the same addresses, so nothing accumulates over four switches |
 | exit | clean (`exit=0`), no crash, no watchdog |
 
-What it took: nothing in the driver. The one obstacle was our own HDAL wrapper (`hdal/src/sys/mod.rs`), which latches
+What it took: nothing in the driver. The one obstacle was our own HDAL wrapper (`hdal/src/sys/mod.rs`), which latched
 "one HDAL session per process" and refused a second `hd_common_init` with `HD_ERR_INIT` after the clean uninit
 (`hdr_live1`). The vendor library accepts a second init (it logs `hd_common_init: already init?` and goes on), so the
-latch is released after a clean uninit when `CAM_HDAL_REINIT` is set. Production does not set it, and the latch is not
-released after a failed uninit.
+latch is now released after a clean uninit, and never after a failed one.
 
 **Soak, 200 switches, one every 8 s, with a viewer on each stream:** all 200 rebuilt, 850-1030 ms each (median 910),
 clean exit, no kernel fault or failed buffer (two harmless `src obj is NULL` audio lines per build), file descriptors and

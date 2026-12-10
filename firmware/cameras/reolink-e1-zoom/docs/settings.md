@@ -65,9 +65,9 @@ this table identical to the code).
 | `main_deblock_idc` | Main deblocking filter | Main stream | number | 0…6 | 0 | main path restart (≤ 2 s) |
 | `main_deblock_alpha` | Main deblocking alpha | Main stream | number | -12…12 | 0 | main path restart (≤ 2 s) |
 | `main_deblock_beta` | Main deblocking beta | Main stream | number | -12…12 | 0 | main path restart (≤ 2 s) |
-| `isp_3dnr` | 3D noise reduction | Picture | switch | ON/OFF | ON | after reboot |
-| `main_hdr` | HDR | Picture | switch | ON/OFF | OFF | after reboot |
-| `main_direct` | Direct capture | Picture | switch | ON/OFF | ON | after reboot |
+| `isp_3dnr` | 3D noise reduction | Picture | switch | ON/OFF | ON | video restarts (about 1 s) |
+| `main_hdr` | HDR | Picture | switch | ON/OFF | OFF | video restarts (about 1 s) |
+| `main_direct` | Direct capture | Picture | switch | ON/OFF | ON | video restarts (about 1 s) |
 | `sub_codec` | Sub codec | Picture | select | H.264, H.265 | H.264 | after reboot |
 | `sub_rate_mode` | Sub rate control | Picture | select | CBR, VBR | CBR | after reboot |
 | `isp_brightness` | Brightness | Picture | number | 0…200 | stock `0_isp.cfg` `brightness` (else 100) | live, with readback |
@@ -86,7 +86,7 @@ them is rejected; a file that breaks them loads both fields' defaults.
 
 A profile is a named bundle of main stream settings chosen as one, for switching between ways of running the camera
 without setting five things by hand. Choosing one puts all its settings in force together (or none, if they break a
-rule between fields) and restarts the main path once (≤ 2 s). Only the bundle's own settings count: the rest stay as
+rule between fields) and restarts the video once. Only the bundle's own settings count: the rest stay as
 they are, so changing, say, the adaptive quantisation strength leaves the profile alone, while changing the bitrate
 makes the select read **Custom**. The select is never stored independently of the settings: it is worked out from them
 at every load and change, and choosing **Custom** itself changes nothing.
@@ -101,16 +101,22 @@ at every load and change, and choosing **Custom** itself changes nothing.
 
 These are starting points: the first is the setting in use on the test camera, the second is the detail knee measured
 below, the third has not been measured, the last two are the HDR graphs as measured (below). **HDR low noise has no
-snapshots** while it runs; choosing another profile brings them back. Size, rate and codec apply at once; HDR and 3D
-noise reduction are read when the graph is built, so a profile that changes them takes full effect at the next start
-(press Reboot).
+snapshots** while it runs; choosing another profile brings them back. Everything in a profile applies at once.
+
+## Changes that rebuild the video graph
+
+HDR, 3D noise reduction, direct capture and, with noise reduction on, a change between the full-size main stream and a
+smaller one decide how the video graph is built. Such a change takes the graph down and builds it again inside the
+running daemon: about a second without video or audio, viewers stay connected, and MQTT, pan/tilt and zoom are not
+touched. The picture settings and orientation are applied to the new graph and autofocus runs once. Bitrate, frame
+rate, codec and rate control restart only the main encoder, as before.
 
 ## Direct capture (`main_direct`)
 
 The sensor's lines go straight into the video processor instead of through two raw frames in memory
 (`docs/hardware/direct-mode.md`): the same picture, with about 13 MB of video memory free. On by default. Like HDR and
-3D noise reduction it has a trial: a start with it is counted in `/mnt/para/cam-direct.trial` until both streams have
-delivered for three minutes, and after two starts that never got there the next one runs without it.
+3D noise reduction it has a trial: a start that uses it is counted in `/mnt/para/cam-direct.trial` until both streams
+have delivered for three minutes, and after two starts that never got there the next one runs without it.
 
 ## HDR (`main_hdr`)
 
@@ -125,12 +131,12 @@ experiment"): more shadow and window detail in a night scene, no crushed blacks.
 | main stream | up to 2592x1944 | up to 2592x1944 at 15 fps with direct capture; without it at most 1920x1440, and a larger request runs 1920x1440 |
 | 3D noise reduction | with the full-size main stream | optional, see below |
 
-It is read at the start, on a trial of its own as 3D noise reduction has one (`/mnt/para/cam-hdr.trial`, [`crate::denoise`]):
-a start counts as unproven until both streams have delivered for three minutes, and after two unproven starts the next
-runs without HDR and, once healthy, the one after tries again.
+It applies at once, on a trial of its own as 3D noise reduction has one (`/mnt/para/cam-hdr.trial`, [`crate::denoise`]):
+a start that uses it counts as unproven until both streams have delivered for three minutes, and after two unproven
+starts the next runs without HDR and, once healthy, the one after tries again.
 
 **With 3D noise reduction as well** (`isp_3dnr` on too) the video processor cannot keep up with the sensor in direct
-capture, so the graph buffers the raw frames in memory, which leaves almost none: for that start
+capture, so the graph buffers the raw frames in memory, which leaves almost none: while both are on
 
 - direct capture is off (the `main_direct` setting itself is not changed);
 - there are **no snapshots**: a snapshot request is answered with an error;
@@ -138,8 +144,7 @@ capture, so the graph buffers the raw frames in memory, which leaves almost none
 - the sensor runs at 20 fps instead of 30;
 - the main encoder's output ring holds 1.6 s instead of 3.
 
-All of it comes from the settings at start, so turning either one off and rebooting restores snapshots and direct
-capture.
+Turning either one off restores snapshots and direct capture.
 
 ## Main codec and first-run size (`main_codec`)
 
@@ -175,21 +180,20 @@ integration filters on exactly that) does not list the main profile: use H.264 f
 
 ## 3D noise reduction (`isp_3dnr`)
 
-On by default and read **once**, when the media graph is built: changing it stores the value and the camera
-uses it after the next reboot. It needs the **2592x1944** main stream: the video processor's temporal noise reduction
+On by default; a change rebuilds the video graph (above). It needs the **2592x1944** main stream: the video processor's temporal noise reduction
 compares each frame with the previous one at the processor's input size, and the main encoder reads that frame
 directly. With another main size, including the 1920x1440 first-run default, the setting is stored and the daemon runs
 the plain graph (and says so in its log): the setting only has an effect once the main stream is 2592x1944.
-While it runs, a change of `main_resolution` away from 2592x1944 is saved but takes effect at the next start (live,
-the stream would stall); `main_fps` and `main_bitrate` change live as usual. Night frames carry about 65 % less noise
+A change of `main_resolution` away from 2592x1944 rebuilds the graph without it, and back with it; `main_fps` and
+`main_bitrate` change live as usual. Night frames carry about 65 % less noise
 at the same bitrate ([hardware/isp-iq.md](hardware/isp-iq.md#3d-noise-reduction-in-the-video-processor-isp_3dnr)).
 
-Safety: a start with the setting on writes the marker `/mnt/para/cam-3dnr.trial` before building the graph and
-deletes it once both streams delivered for 180 s. The marker counts the starts that never got that far. One is
+Safety: before the daemon first builds a graph with it, it writes the marker `/mnt/para/cam-3dnr.trial`, and deletes
+it once both streams delivered for 180 s. The marker counts the starts that never got that far. One is
 tolerated (a reboot or power cut inside the trial must not turn the feature off); after two the next start runs the
 plain graph and logs why. When that plain start has run healthy for 180 s it lowers the count, so the start after it
 tries once more: a graph that really does not work costs one reset per reboot, never the three counted starts.
-Turning `isp_3dnr` off and rebooting removes the marker. A marker that cannot be written means no 3D noise
+Turning `isp_3dnr` off removes the marker. A marker that cannot be written means no 3D noise
 reduction.
 
 ## Rate control and encoder quality (`main_rate_mode` and the settings around it)

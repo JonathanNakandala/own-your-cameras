@@ -14,7 +14,7 @@ use std::io;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use crate::pipeline::{MAIN_MAX_BITRATE, MAIN_SIZES, MainStream};
+use crate::pipeline::{GraphWish, MAIN_MAX_BITRATE, MAIN_SIZES, MainStream};
 use crate::ptz::{self, Profile};
 use camera_transport::settings::{self as shared, TomlCodec, Values};
 pub use camera_transport::settings::{Kind, Problem, Rejected, SAVE_WITHIN, Spec};
@@ -46,7 +46,9 @@ pub enum Group {
     Lens,
     /// Autofocus triggers and watchdog (`crate::zoom::af`).
     Autofocus,
-    /// Read once when the media graph is built: takes effect at the next start.
+    /// A feature the media graph is built with: a change rebuilds the graph (about a second without video).
+    Graph,
+    /// Read once when the daemon starts: takes effect at the next start.
     Startup,
 }
 
@@ -75,7 +77,9 @@ impl Section {
     pub fn of(group: Group) -> Option<Self> {
         match group {
             Group::Audio => Some(Self::Audio),
-            Group::Orientation | Group::Picture | Group::Startup => Some(Self::Picture),
+            Group::Orientation | Group::Picture | Group::Graph | Group::Startup => {
+                Some(Self::Picture)
+            }
             Group::MainStream => Some(Self::MainStream),
             Group::Ir => Some(Self::NightVision),
             Group::Led => None,
@@ -649,9 +653,9 @@ const BASE: &[Setting] = &[
         None,
         0,
     ),
-    switch("isp_3dnr", "3D noise reduction", Group::Startup, true),
-    switch("main_hdr", "HDR", Group::Startup, false),
-    switch("main_direct", "Direct capture", Group::Startup, true),
+    switch("isp_3dnr", "3D noise reduction", Group::Graph, true),
+    switch("main_hdr", "HDR", Group::Graph, false),
+    switch("main_direct", "Direct capture", Group::Graph, true),
     select("sub_codec", "Sub codec", Group::Startup, MAIN_CODECS, 0),
     select(
         "sub_rate_mode",
@@ -854,22 +858,15 @@ impl Settings {
         crate::orientation::Orientation::new(self.on("mirror"), self.on("flip"))
     }
 
-    /// Whether the next start builds the graph with the video processor's 3D noise reduction (which also needs
-    /// the full-size main stream and a clean trial history, `crate::denoise`).
-    pub fn denoise(&self) -> bool {
-        self.on("isp_3dnr")
-    }
-
-    /// Whether the next start builds the two-frame HDR graph (a main stream of at most 15 fps, with its own trial,
-    /// `crate::denoise`). Together with 3D noise reduction it runs at 10 fps, without snapshots or direct capture.
-    pub fn hdr(&self) -> bool {
-        self.on("main_hdr")
-    }
-
-    /// Whether the next start runs the capture in direct mode: the sensor's lines go straight into the video
-    /// processor, so no raw frames take up memory (`docs/hardware/direct-mode.md`). It has its own trial.
-    pub fn direct(&self) -> bool {
-        self.on("main_direct")
+    /// The features the video graph is asked for: 3D noise reduction (which also needs the full-size main stream),
+    /// two-frame HDR (a main stream of at most 15 fps; 10 together with noise reduction, without snapshots) and
+    /// direct capture (`docs/hardware/direct-mode.md`). Each has a trial (`crate::denoise`).
+    pub fn graph_wish(&self) -> GraphWish {
+        GraphWish {
+            hdr: self.on("main_hdr"),
+            denoise: self.on("isp_3dnr"),
+            direct: self.on("main_direct"),
+        }
     }
 
     /// The sub stream's codec and rate control, read at start only (its size and frame rate stay stock's).
@@ -880,20 +877,30 @@ impl Settings {
         )
     }
 
-    /// The main stream these settings give once `pairs` (key, value text) are applied to them: a RAM-only way to try
-    /// settings on a camera (`cam serve --diagnostic --set`).
-    pub fn main_stream_with(&self, pairs: &[(String, String)]) -> Result<MainStream, String> {
+    /// These settings once `pairs` (key, value text) are applied: main stream settings, the graph's features or a
+    /// profile. A RAM-only way to try them on a camera (`cam serve --diagnostic --set`).
+    pub fn changed_by(&self, pairs: &[(String, String)]) -> Result<Self, String> {
         let mut next = self.clone();
         for (key, text) in pairs {
             let setting = spec(key).ok_or_else(|| format!("{key}: no such setting"))?;
-            if setting.group != Group::MainStream {
-                return Err(format!("{key}: not a main stream setting"));
+            if !matches!(setting.group, Group::MainStream | Group::Graph) {
+                return Err(format!("{key}: not a video setting"));
             }
-            next.set(key, setting.parse(text)?);
+            let value = setting.parse(text)?;
+            if key == PROFILE_KEY {
+                let profile = usize::try_from(value - 1)
+                    .ok()
+                    .and_then(|i| PROFILES.get(i));
+                for (key, text) in profile.into_iter().flat_map(|p| p.set) {
+                    let member = spec(key).ok_or_else(|| format!("{key}: no such setting"))?;
+                    next.set(key, member.parse(text)?);
+                }
+            }
+            next.set(key, value);
         }
         next.coherent()
             .map_err(|(a, b)| format!("{a} must stay consistent with {b}"))?;
-        Ok(next.main_stream())
+        Ok(next)
     }
 
     pub fn main_stream(&self) -> MainStream {
@@ -1095,6 +1102,7 @@ pub fn markdown_table() -> String {
             Group::Motion => "next move",
             Group::Lens => "next zoom move",
             Group::Autofocus => "live",
+            Group::Graph => "video restarts (about 1 s)",
             Group::Startup => "after reboot",
         };
         let section = s.section().map_or("camera", Section::name);
@@ -1430,8 +1438,7 @@ impl Owner {
             crate::pipeline::MediaTuning {
                 audio: Some(s.audio()),
                 main: Some(s.main_stream()),
-                denoise: None,
-                hdr: None,
+                graph: Some(s.graph_wish()),
             },
         ));
         Self {
@@ -1444,53 +1451,10 @@ impl Owner {
 }
 
 impl Owner {
-    /// Decides whether this start runs the capture in direct mode (the setting and its own trial marker). Call once,
-    /// after [`Owner::arm_denoise`] and before the media thread: like the capture mode, it is global to the daemon.
-    pub fn arm_direct(&self, trial: crate::denoise::Trial) -> crate::denoise::Decision {
-        if self.media.hdr_with_denoise() {
-            // The processor cannot keep up with the sensor line by line with both; the setting stays as it is.
-            eprintln!("direct capture: off while HDR runs with 3D noise reduction");
-            hdal::set_direct(false);
-            return crate::denoise::Decision::Plain;
-        }
-        let decision = trial.decide(self.store.settings().direct(), true);
-        hdal::set_direct(decision == crate::denoise::Decision::Trial);
-        match decision {
-            crate::denoise::Decision::Trial => self.media.arm_trial(trial, false),
-            crate::denoise::Decision::Held => self.media.arm_trial(trial, true),
-            crate::denoise::Decision::Plain => {}
-        }
-        decision
-    }
-
-    /// Decides whether this start runs the two-frame HDR graph (the setting and its own trial marker) and tells the
-    /// media hand-off. Call once, before [`Owner::arm_denoise`] and the media thread.
-    pub fn arm_hdr(&self, trial: crate::denoise::Trial) -> crate::denoise::Decision {
-        let decision = trial.decide(self.store.settings().hdr(), true);
-        // The capture mode is global to the daemon: the HDR graph's, or the driver's own.
-        hdal::set_sensor_override(
-            (decision == crate::denoise::Decision::Trial).then_some(hdal::SensorOverride::HDR),
-        );
-        match decision {
-            crate::denoise::Decision::Trial => self.media.arm_hdr(trial),
-            crate::denoise::Decision::Held => self.media.arm_held_hdr(trial),
-            crate::denoise::Decision::Plain => {}
-        }
-        decision
-    }
-
-    /// Decides whether this start runs 3D noise reduction (the setting, the main size and the trial marker, see
-    /// [`crate::denoise`]) and tells the media hand-off. Call once, before the media thread starts.
-    pub fn arm_denoise(&self, trial: crate::denoise::Trial) -> crate::denoise::Decision {
-        let s = self.store.settings();
-        let full = s.main_stream().dim == MAIN_SIZES[0];
-        let decision = trial.decide(s.denoise(), full);
-        match decision {
-            crate::denoise::Decision::Trial => self.media.arm_denoise(trial),
-            crate::denoise::Decision::Held => self.media.arm_held_denoise(trial),
-            crate::denoise::Decision::Plain => {}
-        }
-        decision
+    /// Puts HDR, 3D noise reduction and direct capture on trial ([`crate::denoise`]). Call once, before the media
+    /// thread starts.
+    pub fn set_trials(&self, trials: crate::media_tuning::Trials) {
+        self.media.set_trials(trials);
     }
 }
 

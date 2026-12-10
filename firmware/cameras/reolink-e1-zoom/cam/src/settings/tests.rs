@@ -438,8 +438,9 @@ fn values_are_i32_slots_shared_with_the_reader() {
 fn three_d_noise_reduction_is_on_by_default_but_only_acts_with_the_full_size_main_stream() {
     let (mut s, problems) = store(None);
     assert!(problems.is_empty());
-    assert!(s.settings().denoise(), "on by default");
-    assert_eq!(spec("isp_3dnr").unwrap().group, Group::Startup);
+    let denoise = |s: &Store<FakeDisk>| s.settings().graph_wish().denoise;
+    assert!(denoise(&s), "on by default");
+    assert_eq!(spec("isp_3dnr").unwrap().group, Group::Graph);
     let scratch = |name: &str| {
         let dir =
             std::env::temp_dir().join(format!("cam-3dnr-default-{name}-{}", std::process::id()));
@@ -455,7 +456,7 @@ fn three_d_noise_reduction_is_on_by_default_but_only_acts_with_the_full_size_mai
     assert!(!full(&s));
     let first_run = scratch("first-run");
     assert_eq!(
-        first_run.decide(s.settings().denoise(), full(&s)),
+        first_run.decide(denoise(&s), full(&s)),
         crate::denoise::Decision::Plain
     );
     assert!(!first_run.path().exists());
@@ -463,13 +464,13 @@ fn three_d_noise_reduction_is_on_by_default_but_only_acts_with_the_full_size_mai
     assert!(full(&s));
     let trial = scratch("full-size");
     assert_eq!(
-        trial.decide(s.settings().denoise(), full(&s)),
+        trial.decide(denoise(&s), full(&s)),
         crate::denoise::Decision::Trial
     );
     assert!(trial.path().exists());
     // A file that says off stays off.
     let (off, _) = store(Some("isp_3dnr = false\n"));
-    assert!(!off.settings().denoise());
+    assert!(!off.settings().graph_wish().denoise);
 }
 
 #[test]
@@ -478,12 +479,13 @@ fn main_stream_settings_can_be_tried_on_top_of_the_loaded_ones() {
     let s = s.settings();
     let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
     let m = s
-        .main_stream_with(&[
+        .changed_by(&[
             pair("main_rate_mode", "VBR"),
             pair("main_bitrate", "2000"),
             pair("main_aq_strength", "6"),
         ])
-        .unwrap();
+        .unwrap()
+        .main_stream();
     assert_eq!(m.tuning.mode, hdal::enc::RateMode::Vbr);
     assert_eq!(m.bitrate_bps, 2_000_000);
     assert_eq!(m.tuning.aq.map(|a| a.i_str), Some(6));
@@ -497,16 +499,19 @@ fn main_stream_settings_can_be_tried_on_top_of_the_loaded_ones() {
         pair("main_qp_max", "52"),
         pair("main_rate_mode", "ABR"),
     ] {
-        assert!(
-            s.main_stream_with(std::slice::from_ref(&bad)).is_err(),
-            "{bad:?}"
-        );
+        assert!(s.changed_by(std::slice::from_ref(&bad)).is_err(), "{bad:?}");
     }
     assert!(
-        s.main_stream_with(&[pair("main_qp_min", "50"), pair("main_qp_max", "40")])
+        s.changed_by(&[pair("main_qp_min", "50"), pair("main_qp_max", "40")])
             .is_err(),
         "the minimum may not pass the maximum"
     );
+    // A profile brings all its settings, the graph's features too.
+    let hdr = s
+        .changed_by(&[pair("main_profile", "HDR low noise 10 fps")])
+        .unwrap();
+    assert!(hdr.graph_wish().hdr && hdr.graph_wish().denoise);
+    assert_eq!(hdr.main_stream().fps, 10);
 }
 
 #[test]
@@ -518,7 +523,7 @@ fn profile_names_follow_the_profile_table_and_every_member_is_a_valid_main_strea
         for (key, text) in p.set {
             let s = spec(key).unwrap_or_else(|| panic!("{}: no setting {key}", p.name));
             assert!(
-                matches!(s.group, Group::MainStream | Group::Startup),
+                matches!(s.group, Group::MainStream | Group::Graph),
                 "{}: {key} is not a main stream setting",
                 p.name
             );

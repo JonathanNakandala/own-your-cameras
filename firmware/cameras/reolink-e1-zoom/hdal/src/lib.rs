@@ -43,8 +43,8 @@ pub fn set_sensor_override(value: Option<SensorOverride>) {
     *SENSOR_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = value;
 }
 
-#[cfg(any(target_arch = "arm", test))]
-pub(crate) fn sensor_override() -> Option<SensorOverride> {
+/// What [`set_sensor_override`] set.
+pub fn sensor_override() -> Option<SensorOverride> {
     *SENSOR_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner())
 }
 

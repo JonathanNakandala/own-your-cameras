@@ -7,7 +7,7 @@ use super::{CliError, OnHdal, Ownership, on_hdal};
 use crate::ownership::Resource;
 use crate::runtime::valid_attempt;
 
-pub const USAGE: &str = "usage: cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]... [--set SECONDS:KEY=VALUE[,KEY=VALUE]...]... [--goto SECONDS:PRESET]... [--sensor MODE,RAWBITS,CAPFUNC[,WxH]] [--hdr SECONDS:on|off]...";
+pub const USAGE: &str = "usage: cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]... [--set SECONDS:KEY=VALUE[,KEY=VALUE]...]... [--goto SECONDS:PRESET]... [--sensor MODE,RAWBITS,CAPFUNC[,WxH]]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -19,8 +19,9 @@ pub struct Diagnostic {
     /// Main-stream changes the run asks for itself, at these seconds after it starts (a RAM-only way to try live
     /// changes on a camera without a broker): `--retune 60:2592x1944@10@4096`.
     pub retunes: Vec<(u64, crate::pipeline::MainStream)>,
-    /// The same with the settings' own keys: `--set 60:main_rate_mode=VBR,main_bitrate=2000` applies them to the
-    /// settings the run started with, so every main-stream setting can be tried without a broker.
+    /// The same with the settings' own keys: `--set 60:main_rate_mode=VBR,main_bitrate=2000` or
+    /// `--set 90:main_profile=HDR 15 fps`, each on top of the ones before it, so every video setting can be tried
+    /// without a broker.
     pub sets: Vec<(u64, Vec<(String, String)>)>,
     /// `--goto 20:Default`: go to the saved preset (the view the camera really watches) that many seconds after the
     /// run starts, once the motion owner is up. Repeat it for a path (each move is asked at its own time).
@@ -28,9 +29,6 @@ pub struct Diagnostic {
     /// `--sensor MODE,RAWBITS,CAPFUNC[,WxH]`: another sensor mode, raw format, capture functions and capture size than
     /// the daemon's own (`auto,10,0` is the daemon's), to compare what the sensor delivers.
     pub sensor: Option<(hdal::SensorOverride, Option<hdal::Dim>)>,
-    /// `--hdr 60:on`: switch the running graph to HDR (or off, `60:off`) that many seconds after the run starts, by
-    /// tearing it down and building it again in the same process (an experiment: does the driver take it?).
-    pub hdr: Vec<(u64, bool)>,
 }
 
 /// `MODE,RAWBITS,CAPFUNC[,WxH]`: MODE `auto` or a number, RAWBITS 10 or 12 (or a pixel format word in hex, `0x...`),
@@ -229,7 +227,6 @@ pub fn parse(args: &[String]) -> Result<Serve, CliError> {
                 sets: Vec::new(),
                 goto: Vec::new(),
                 sensor: None,
-                hdr: Vec::new(),
             };
             while let Some(a) = it.next() {
                 if a == "--no-auth" {
@@ -247,15 +244,6 @@ pub fn parse(args: &[String]) -> Result<Serve, CliError> {
                     }
                     "--retune" => d.retunes.push(parse_retune(v).ok_or_else(usage)?),
                     "--set" => d.sets.push(parse_set(v).ok_or_else(usage)?),
-                    "--hdr" => {
-                        let (at, on) = v.split_once(':').ok_or_else(usage)?;
-                        let on = match on {
-                            "on" => true,
-                            "off" => false,
-                            _ => return Err(usage()),
-                        };
-                        d.hdr.push((at.parse().map_err(|_| usage())?, on));
-                    }
                     "--sensor" => d.sensor = Some(parse_sensor(v).ok_or_else(usage)?),
                     "--goto" => {
                         let (at, name) = v.split_once(':').ok_or_else(usage)?;
@@ -418,10 +406,11 @@ pub fn diagnostic_with<
         Box::new(crate::settings::FileDisk::new(DIAGNOSTIC_PRESETS)),
     ));
     if let Some(o) = &owner {
-        // As production: `main_hdr` in the run's settings (`/mnt/tmp/cam-settings.toml`) builds the HDR graph.
-        o.arm_hdr(crate::denoise::Trial::hdr(DIAGNOSTIC_HDR_TRIAL));
-        o.arm_denoise(crate::denoise::Trial::new(DIAGNOSTIC_TRIAL));
-        o.arm_direct(crate::denoise::Trial::direct(DIAGNOSTIC_DIRECT_TRIAL));
+        o.set_trials(crate::media_tuning::Trials {
+            hdr: crate::denoise::Trial::hdr(DIAGNOSTIC_HDR_TRIAL),
+            denoise: crate::denoise::Trial::new(DIAGNOSTIC_TRIAL),
+            direct: crate::denoise::Trial::direct(DIAGNOSTIC_DIRECT_TRIAL),
+        });
     }
     let media_tuning = owner
         .as_ref()
@@ -435,24 +424,6 @@ pub fn diagnostic_with<
             PipelineConfig::e1_zoom().with_sub(codec, mode)
         });
     let mut media_config = media_config;
-    // Experiment: `CAM_DIAG_DIRECT_FLIP=SECONDS` turns direct mode on and off at that interval, rebuilding the graph
-    // each time (needs `CAM_HDAL_REINIT`), to compare the two on one view.
-    if let Some(every) = std::env::var("CAM_DIAG_DIRECT_FLIP")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|s| *s > 0)
-    {
-        let media = Arc::clone(&media_tuning);
-        let mut on = hdal::direct();
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(every));
-                on = !on;
-                eprintln!("diagnostic: direct mode {}", if on { "on" } else { "off" });
-                media.request_direct(on);
-            }
-        });
-    }
     if let Some((over, dim)) = d.sensor {
         hdal::set_sensor_override(Some(over));
         if let Some(dim) = dim {
@@ -473,29 +444,37 @@ pub fn diagnostic_with<
             .collect();
         media_config.plain_pools = pools;
     }
-    let mut plan = d.retunes.clone();
-    for (at, pairs) in &d.sets {
-        let base = owner.as_ref().map(|o| o.store.settings().clone());
-        match base.map(|b| b.main_stream_with(pairs)) {
-            Some(Ok(main)) => plan.push((*at, main)),
+    let mut plan: Vec<_> = d.retunes.iter().map(|(at, m)| (*at, *m, None)).collect();
+    let mut sets = d.sets.clone();
+    sets.sort_by_key(|(at, _)| *at);
+    let mut settings = owner.as_ref().map(|o| o.store.settings().clone());
+    for (at, pairs) in &sets {
+        match settings.as_ref().map(|s| s.changed_by(pairs)) {
+            Some(Ok(next)) => {
+                plan.push((*at, next.main_stream(), Some(next.graph_wish())));
+                settings = Some(next);
+            }
             Some(Err(e)) => eprintln!("diagnostic: --set {at}: {e}; skipped"),
             None => {}
         }
     }
-    plan.sort_by_key(|(at, _)| *at);
+    plan.sort_by_key(|(at, ..)| *at);
     if !plan.is_empty() {
         let media = Arc::clone(&media_tuning);
         let started = Instant::now();
         std::thread::spawn(move || {
-            for (at, main) in plan {
+            for (at, main, graph) in plan {
                 while started.elapsed() < std::time::Duration::from_secs(at) {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
-                eprintln!("diagnostic: asking for main stream {main:?}");
-                media.request_main(main);
+                eprintln!("diagnostic: asking for main stream {main:?} {graph:?}");
+                match graph {
+                    Some(graph) => media.request_video(main, graph),
+                    None => media.request_main(main),
+                }
             }
         });
     }
@@ -538,27 +517,6 @@ pub fn diagnostic_with<
                         std::thread::sleep(std::time::Duration::from_millis(500));
                     }
                 }
-            }
-        });
-    }
-    if !d.hdr.is_empty() {
-        let media = Arc::clone(&media_tuning);
-        let started = Instant::now();
-        let mut plan = d.hdr.clone();
-        plan.sort_by_key(|(at, _)| *at);
-        std::thread::spawn(move || {
-            for (at, on) in plan {
-                while started.elapsed() < std::time::Duration::from_secs(at) {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-                eprintln!(
-                    "diagnostic: asking for HDR {}",
-                    if on { "on" } else { "off" }
-                );
-                media.request_hdr(on);
             }
         });
     }

@@ -277,7 +277,7 @@ fn valid_packs_are_owned_in_descriptor_order_with_original_metadata() {
 }
 
 #[test]
-fn common_context_is_exclusive_and_cannot_be_recreated_without_process_recovery() {
+fn common_context_is_exclusive_while_live_and_free_again_after_a_clean_uninit() {
     let mut first = fixture();
     let mut second = Sys::new();
     assert!(
@@ -297,15 +297,21 @@ fn common_context_is_exclusive_and_cannot_be_recreated_without_process_recovery(
         "unit calls must require ownership"
     );
     first.common_uninit().unwrap();
-    assert!(
-        first.common_init().is_err(),
-        "teardown does not establish kernel recovery"
-    );
-    assert!(
-        Sys::new().common_init().is_err(),
-        "a fresh object is not recovery"
-    );
-    DRIVER.with_borrow(|d| assert_eq!(d.calls, ["hd_common_init", "hd_common_uninit"]));
+    // A graph rebuild: the same process takes a second session.
+    first.common_init().unwrap();
+    assert!(second.common_init().is_err(), "still one at a time");
+    first.common_uninit().unwrap();
+    DRIVER.with_borrow(|d| {
+        assert_eq!(
+            d.calls,
+            [
+                "hd_common_init",
+                "hd_common_uninit",
+                "hd_common_init",
+                "hd_common_uninit"
+            ]
+        )
+    });
 }
 
 #[test]
@@ -426,9 +432,6 @@ fn simultaneous_sys_owners_share_the_same_atomic_reservation() {
                 let mut sys = Sys::new();
                 barrier.wait();
                 let acquired = sys.common_init().is_ok();
-                if acquired {
-                    sys.common_uninit().unwrap();
-                }
                 (acquired, DRIVER.with_borrow(|d| d.calls.clone()))
             })
         })
@@ -439,7 +442,7 @@ fn simultaneous_sys_owners_share_the_same_atomic_reservation() {
         assert_eq!(
             calls,
             if acquired {
-                vec!["hd_common_init", "hd_common_uninit"]
+                vec!["hd_common_init"]
             } else {
                 vec![]
             }

@@ -45,8 +45,8 @@ struct EncMap {
     va: *mut u8,
 }
 
-/// One HDAL session per process. Common init/uninit changes global kernel state;
-/// recreating this object is not recovery. Callers must reboot after a session.
+/// One HDAL session at a time per process. Common init/uninit changes global kernel state, so only a session that
+/// was uninitialised cleanly may be followed by another; after any failure the caller must reboot.
 pub struct Sys {
     session: std::sync::Arc<std::sync::atomic::AtomicBool>,
     common: bool,
@@ -225,7 +225,7 @@ impl Backend for Sys {
     fn common_init(&mut self) -> Result<(), Error> {
         use std::sync::atomic::Ordering;
         // Reserve before the C call, including its failure path: failed init can have
-        // touched global state. Never release the latch, even on Drop or clean uninit.
+        // touched global state. Only a clean `common_uninit` releases it, never Drop.
         if self.session.swap(true, Ordering::AcqRel) {
             return Err(Error {
                 step: Step::CommonInit,
@@ -618,9 +618,10 @@ impl Backend for Sys {
             ioctl_capture::result(|| unsafe { h::hd_common_uninit() }),
         );
         self.common = false;
-        // Experiment (`CAM_HDAL_REINIT`, diagnostic only): a clean uninit gives the session back, to try whether the
-        // vendor library takes a second init in the same process (a live switch of the graph).
-        if result.is_ok() && std::env::var_os("CAM_HDAL_REINIT").is_some() {
+        // A clean uninit of everything gives the session back: the vendor library takes a second init in the same
+        // process, which is how the graph is rebuilt live (200 times in a row on the camera). A session in which any
+        // cleanup failed does not.
+        if result.is_ok() && !self.terminal {
             self.session
                 .store(false, std::sync::atomic::Ordering::Release);
         }

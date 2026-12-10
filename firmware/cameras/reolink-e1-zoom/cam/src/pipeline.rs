@@ -133,13 +133,41 @@ impl MainStream {
 pub struct MediaTuning {
     pub audio: Option<Tuning>,
     pub main: Option<MainStream>,
-    /// Startup only: `Some(true)` builds the graph with 3D noise reduction (the main encoder on the processor's
-    /// reference path), `Some(false)` is a start that holds it back after failed trials and still reports when it
-    /// has proven healthy. Ignored unless the main stream is the full sensor frame; never a live request.
-    pub denoise: Option<bool>,
-    /// Startup only, as `denoise`: `Some(true)` builds the two-frame HDR graph, `Some(false)` is a start that holds it
-    /// back after failed trials and still reports when it has proven healthy.
-    pub hdr: Option<bool>,
+    /// The features the user wants the graph built with. A change that gives another [`Shape`] rebuilds it.
+    pub graph: Option<GraphWish>,
+}
+
+/// The features the video graph is asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GraphWish {
+    /// Two-frame HDR.
+    pub hdr: bool,
+    /// The video processor's 3D noise reduction.
+    pub denoise: bool,
+    /// The sensor's lines go straight into the video processor, so no raw frames take up memory.
+    pub direct: bool,
+}
+
+/// The features a graph is built with: what of a [`GraphWish`] can run together with the main stream's size.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Shape {
+    pub hdr: bool,
+    pub denoise: bool,
+    pub direct: bool,
+}
+
+impl GraphWish {
+    /// 3D noise reduction needs the full-size main stream (its reference frame must be the processor's input size,
+    /// and the main encoder cannot scale). With HDR on top, the processor cannot keep up with the sensor line by
+    /// line, so that pair runs without direct capture (`docs/hardware/direct-mode.md`).
+    pub fn shape(self, full_size_main: bool) -> Shape {
+        let denoise = self.denoise && full_size_main;
+        Shape {
+            hdr: self.hdr,
+            denoise,
+            direct: self.direct && !(self.hdr && denoise),
+        }
+    }
 }
 
 /// What runs after startup or a request. `refused` says why the requested values are not the applied ones.
@@ -175,16 +203,18 @@ pub trait Tuner {
     }
     /// The JPEG (or why there is none) for everyone waiting.
     fn snapshot_done(&mut self, _result: Result<Vec<u8>, String>) {}
-    /// A graph built with 3D noise reduction delivered both streams for [`TRIAL_PROVEN_MS`]: the trial is over.
-    fn denoise_proven(&mut self) {}
+    /// Asked before a graph is built (and again for every request): which of the wished features may run. A feature
+    /// that is on trial is recorded here, so that a graph which takes the camera down is not built for ever
+    /// (`crate::denoise`). `full_size_main` says whether 3D noise reduction would be used at all.
+    fn allow(&mut self, wish: GraphWish, _full_size_main: bool) -> GraphWish {
+        wish
+    }
+    /// The running graph delivered both streams for [`TRIAL_PROVEN_MS`]: what it has on trial has proven itself.
+    fn proven(&mut self) {}
     /// A live switch built a new graph and it streams: the ISP started over, so its owner applies the picture
     /// settings (orientation first of all) again.
     fn graph_rebuilt(&mut self) {}
-    /// A wish to run with (`true`) or without direct capture, once; only the diagnostic changes it while running.
-    fn direct_wanted(&mut self) -> Option<bool> {
-        None
-    }
-    /// Whether this start has a feature on trial, to be told through [`Tuner::denoise_proven`] once the streams have
+    /// Whether the graph has a feature on trial, to be told through [`Tuner::proven`] once the streams have
     /// delivered long enough.
     fn on_trial(&mut self) -> bool {
         false
@@ -288,13 +318,6 @@ const HDR_DENOISE_MAX_BITRATE: u32 = 6_144_000;
 const HDR_DENOISE_SENSOR_FPS: u32 = 20;
 /// The main encoder ring of that graph (the driver wants at least 1500 ms).
 const HDR_DENOISE_RING_MS: u32 = 1600;
-
-/// `want` at the size the running graph has. With 3D noise reduction the reference frame must match the sensor's, so
-/// another size waits for the next start; asking the driver would be refused, and a refusal saves what runs over the
-/// user's choice.
-fn at_size(want: MainStream, dim: hdal::Dim) -> EncSpec {
-    MainStream { dim, ..want }.spec()
-}
 
 /// `spec` as HDR with 3D noise reduction can run it.
 fn hdr_denoise_main(spec: EncSpec) -> EncSpec {
@@ -528,8 +551,7 @@ impl Graph {
         hw: &mut B,
         cfg: &PipelineConfig,
         main: Option<&EncSpec>,
-        denoise: bool,
-        hdr: bool,
+        shape: Shape,
         keep_going: &mut dyn FnMut() -> bool,
     ) -> Result<bool, Error> {
         // Record each successful acquisition before observing cancellation again.
@@ -547,11 +569,19 @@ impl Graph {
             streams[0] = *m;
         }
         // The reference frame must be the processor's input size and the main encoder cannot scale, so
-        // only a full-size main stream can have it; anything else runs the plain graph. Together with HDR it only
-        // runs without direct capture.
+        // only a full-size main stream can have it; anything else runs the plain graph.
+        let Shape { hdr, direct, .. } = shape;
+        let denoise = shape.denoise && streams[0].dim == cfg.cap.dim;
         self.hdr = hdr;
-        self.direct = hdal::direct();
-        let denoise = denoise && !(hdr && self.direct) && streams[0].dim == cfg.cap.dim;
+        self.direct = direct;
+        // The capture mode and the way it feeds the processor are global to the driver library. A sensor mode the
+        // diagnostic asked for (`--sensor`) is left alone.
+        if hdr {
+            hdal::set_sensor_override(Some(hdal::SensorOverride::HDR));
+        } else if hdal::sensor_override() == Some(hdal::SensorOverride::HDR) {
+            hdal::set_sensor_override(None);
+        }
+        hdal::set_direct(direct);
         let both = hdr && denoise;
         hdal::set_encoder_ring_ms(if both {
             HDR_DENOISE_RING_MS
@@ -559,6 +589,7 @@ impl Graph {
             hdal::ENCODER_RING_DEFAULT_MS
         });
         if both {
+            eprintln!("direct capture: off while HDR runs with 3D noise reduction");
             let capped = hdr_denoise_main(streams[0]);
             if capped != streams[0] {
                 eprintln!(
@@ -841,6 +872,15 @@ impl Graph {
         Ok(refused)
     }
 
+    /// The features it runs.
+    fn shape(&self) -> Shape {
+        Shape {
+            hdr: self.hdr,
+            denoise: self.denoise,
+            direct: self.direct,
+        }
+    }
+
     /// Reverse of `build`, only for what was done. Failures are collected; they never stop the unwind.
     fn teardown<B: Backend + EncBackend>(mut self, hw: &mut B) -> Vec<Error> {
         let mut errs = Vec::new();
@@ -945,7 +985,7 @@ where
     };
     let mut g = Graph::default();
     let ran = (|| {
-        g.build(hw, cfg, None, false, false, &mut || true)?;
+        g.build(hw, cfg, None, Shape::default(), &mut || true)?;
         let start = hw.now_ms();
         let end = start + u64::from(seconds) * 1000;
         let paths = g.enc.clone();
@@ -992,7 +1032,7 @@ where
     };
     let mut g = Graph::default();
     let ran = (|| {
-        if !g.build(hw, cfg, None, false, false, keep_going)? {
+        if !g.build(hw, cfg, None, Shape::default(), keep_going)? {
             return Ok(());
         }
         let paths = g.enc.clone();
@@ -1101,23 +1141,22 @@ where
     let mut speaker: Vec<i16> = Vec::with_capacity(SPEAKER_BACKLOG + SPEAKER_FRAME);
     let (mut speaker_last, mut burst_pushed, mut burst_dropped) = (0u64, 0u64, 0u64);
     let (mut cap, mut out) = (false, false);
-    let mut initial = tuner.initial();
-    let denoise_wanted = initial.denoise;
+    let initial = tuner.initial();
+    // What the user asks for, as opposed to what the running graph makes of it.
+    let mut wish = initial.graph.unwrap_or_default();
+    let mut wanted = initial.main;
+    let mut audio = initial.audio;
+    let full_size =
+        |main: Option<MainStream>| main.map_or(cfg.streams[0].dim, |m| m.dim) == cfg.cap.dim;
     let mut rebuilding_since: Option<u64> = None;
     let ran = (|| {
-        // One turn per graph: a request to switch HDR tears the graph down and builds it again here, with the services
-        // that use the media thread left running.
+        // One turn per graph: a request that needs another shape tears the graph down and builds it again here, with
+        // the services that use the media thread left running.
         'graph: loop {
-            let main = initial.main.map(|m| m.spec());
-            if !g.build(
-                hw,
-                cfg,
-                main.as_ref(),
-                initial.denoise == Some(true),
-                initial.hdr == Some(true),
-                keep_going,
-            )? || !keep_going()
-            {
+            let full = full_size(wanted);
+            let shape = tuner.allow(wish, full).shape(full);
+            let main = wanted.map(|m| m.spec());
+            if !g.build(hw, cfg, main.as_ref(), shape, keep_going)? || !keep_going() {
                 return Ok(());
             }
             if let Some(applied) = g.main {
@@ -1128,7 +1167,7 @@ where
                     restart_ms: 0,
                 });
             }
-            let mut tuning = initial.audio.unwrap_or_else(Tuning::stock);
+            let mut tuning = audio.unwrap_or_else(Tuning::stock);
             let mut refused = None;
             if let Err(e) = hw.audio_out_start(tuning.speaker_volume) {
                 if tuning.speaker_volume == Tuning::stock().speaker_volume {
@@ -1191,13 +1230,9 @@ where
                 }
             };
             let mut snapshot_until: Option<u64> = None;
-            // A graph with 3D noise reduction is on trial until both streams have delivered for a while; a start that
-            // holds the feature back proves itself the same way.
-            let mut trial = (g.denoise
-                || initial.denoise == Some(false)
-                || initial.hdr.is_some()
-                || tuner.on_trial())
-            .then_some(start);
+            // A graph with 3D noise reduction or HDR is on trial until both streams have delivered for a while; so
+            // is whatever else the tuner says, such as a start that holds a feature back.
+            let mut trial = (g.denoise || g.hdr || tuner.on_trial()).then_some(start);
             let mut last_key_request: Option<u64> = None;
             let mut rebuild: Option<u64> = None;
             while keep_going() {
@@ -1268,7 +1303,7 @@ where
                     {
                         trial = Some(now);
                     } else if now.saturating_sub(since) >= TRIAL_PROVEN_MS {
-                        tuner.denoise_proven();
+                        tuner.proven();
                         trial = None;
                     }
                 }
@@ -1280,22 +1315,12 @@ where
                     last_key_request = Some(hw.now_ms());
                     g.force_main_key(hw)?;
                 }
-                // The diagnostic flipped direct mode: the same live rebuild as an HDR change.
-                if let Some(on) = tuner.direct_wanted().filter(|on| *on != g.direct) {
-                    hdal::set_direct(on);
-                    initial.main = g.main.map(|m| MainStream::of(&m));
-                    initial.audio = Some(tuning);
-                    initial.hdr = Some(g.hdr);
-                    initial.denoise = if g.hdr { Some(false) } else { denoise_wanted };
-                    rebuild = Some(hw.now_ms());
-                    break;
-                }
                 if let Some(request) = tuner.next() {
-                    if let Some(hdr) = request.hdr.filter(|h| *h != g.hdr) {
-                        initial.main = request.main.or(g.main.map(|m| MainStream::of(&m)));
-                        initial.audio = request.audio.or(Some(tuning));
-                        initial.hdr = Some(hdr);
-                        initial.denoise = if hdr { Some(false) } else { denoise_wanted };
+                    wish = request.graph.unwrap_or(wish);
+                    wanted = request.main.or(wanted);
+                    let full = full_size(wanted);
+                    if tuner.allow(wish, full).shape(full) != g.shape() {
+                        audio = request.audio.or(Some(tuning));
                         rebuild = Some(hw.now_ms());
                         break;
                     }
@@ -1305,9 +1330,9 @@ where
                     if let Some(want) = request.main {
                         // The plain graph runs a capped frame rate; the persisted wish stays as the user set it.
                         let spec = if g.hdr && g.denoise {
-                            hdr_denoise_main(at_size(want, g.cap_dim))
+                            hdr_denoise_main(want.spec())
                         } else if g.denoise {
-                            at_size(want, g.cap_dim)
+                            want.spec()
                         } else if g.hdr {
                             hdr_graph_main(want.spec(), g.direct)
                         } else {
@@ -1391,14 +1416,7 @@ where
                 }
             }
             let Some(began) = rebuild else { break 'graph };
-            eprintln!(
-                "rebuild: tearing the graph down for {}",
-                if initial.hdr == Some(true) {
-                    "HDR"
-                } else {
-                    "the plain graph"
-                }
-            );
+            eprintln!("rebuild: tearing the graph down");
             if cap {
                 if let Err(e) = hw.audio_cap_stop() {
                     eprintln!("rebuild: audio capture stop: {e}");
@@ -1414,9 +1432,6 @@ where
             for e in std::mem::take(&mut g).teardown(hw) {
                 eprintln!("rebuild: teardown: {e}");
             }
-            hdal::set_sensor_override(
-                (initial.hdr == Some(true)).then_some(hdal::SensorOverride::HDR),
-            );
             eprintln!("rebuild: torn down after {} ms", hw.now_ms() - began);
             rebuilding_since = Some(began);
         }
