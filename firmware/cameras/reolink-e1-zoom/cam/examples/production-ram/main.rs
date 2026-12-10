@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &signals::STOP,
         cam::cmd::camera_hdal(),
         Monotonic::default(),
-        cam::mqtt::device::opener(),
+        cam::mqtt::device::opener(cam::ptz::pose::DIAGNOSTIC_PATH),
     )
     .map_err(|e| e.to_string())?;
     let seconds = if std::env::args().any(|arg| arg == "--short") {

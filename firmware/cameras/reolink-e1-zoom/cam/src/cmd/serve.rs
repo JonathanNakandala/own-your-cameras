@@ -289,7 +289,7 @@ impl OnHdal for Diagnostic {
             &self,
             hdal,
             &crate::signals::STOP,
-            crate::mqtt::device::opener(),
+            crate::mqtt::device::opener(crate::ptz::pose::DIAGNOSTIC_PATH),
         ) {
             Ok(r) => {
                 println!(
@@ -640,7 +640,7 @@ impl OnHdal for Production {
             &signals::STOP,
             hdal,
             clock,
-            crate::mqtt::device::opener(),
+            crate::mqtt::device::opener(crate::ptz::pose::PATH),
         ) {
             Ok(started) => started,
             Err(e) => {

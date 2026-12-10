@@ -9,6 +9,7 @@ pub mod fake;
 pub mod homing;
 pub mod i2c;
 mod motion;
+pub mod pose;
 pub(crate) mod vendor_presets;
 pub use homing::Listener;
 pub use motion::Profile;
@@ -22,6 +23,8 @@ pub enum Homing {
     /// Axes not homed by ear were driven a full travel by time; the reason the microphone failed, if a
     /// listener was present. Axes already homed by ear before it failed are not driven again.
     Timed(Option<String>),
+    /// The remembered position was driven back to the stop, plus [`HOME_MARGIN`].
+    FromMemory(Position),
 }
 
 /// What homing one axis by ear came to.
@@ -80,6 +83,8 @@ pub enum Error {
     OutOfRange { axis: Axis, pos: u32, max: u32 },
     #[error("position unknown: home first")]
     NotHomed,
+    #[error("cannot discard the saved position, so the head must not move: {0}")]
+    Pose(String),
     #[error("{primary}; stop also failed: {stop}")]
     StopFailed {
         primary: Box<Error>,
@@ -221,6 +226,8 @@ pub struct Ptz<B: Bus> {
     stop_owner: Option<crate::control_stop::Owner>,
     /// Microphone levels for homing by ear; without them homing is timed.
     ears: Option<Box<dyn Listener + Send>>,
+    /// The position on flash; without it every [`Ptz::home_on_start`] is a full home.
+    pose_file: Option<pose::PoseFile>,
 }
 
 impl<B: Bus> Ptz<B> {
@@ -235,12 +242,31 @@ impl<B: Bus> Ptz<B> {
             chunk: [None; 2],
             stop_owner: None,
             ears: None,
+            pose_file: None,
         }
     }
 
     /// Microphone levels for homing by ear from now on; `None` goes back to timed homing.
     pub fn set_ears(&mut self, ears: Option<Box<dyn Listener + Send>>) {
         self.ears = ears;
+    }
+
+    /// Keeps the position in `file` from now on: [`Ptz::save_pose`] writes it, every move removes it first.
+    pub fn set_pose_file(&mut self, file: pose::PoseFile) {
+        self.pose_file = Some(file);
+    }
+
+    /// Writes the position down if the head is at rest at a known one. A failure only costs the next start a
+    /// full home.
+    pub fn save_pose(&mut self) {
+        if self.holding() {
+            return;
+        }
+        if let (Some(at), Some(file)) = (self.pos, self.pose_file.as_mut())
+            && let Err(e) = file.save(at)
+        {
+            eprintln!("ptz: position not saved: {e}");
+        }
     }
 
     /// Profile for absolute moves and holds from now on; it takes effect at the next move.
@@ -341,6 +367,9 @@ impl<B: Bus> Ptz<B> {
         if steps > MAX_CHUNK {
             return Err(Error::TooManySteps { steps });
         }
+        if let Some(file) = self.pose_file.as_mut() {
+            file.forget().map_err(|e| Error::Pose(e.to_string()))?;
+        }
         let bank = axis.bank();
         self.bus.write(bank + 3, &[steps as u8])?;
         let dir_bit = if dir == Dir::One { 0x40 } else { 0 };
@@ -372,6 +401,22 @@ impl<B: Bus> Ptz<B> {
         let how = self.home_reporting()?;
         eprintln!("ptz: homed: {how:?}");
         Ok(())
+    }
+
+    /// Homes after a start. With a remembered position each axis is driven that far plus [`HOME_MARGIN`], so
+    /// it presses on its stop for a fraction of a second; without one this is [`Ptz::home`].
+    pub fn home_on_start(&mut self) -> Result<Homing, Error> {
+        let Some(from) = self.pose_file.as_ref().and_then(pose::PoseFile::saved) else {
+            return self.home_reporting();
+        };
+        self.settle()?;
+        self.history.clear();
+        self.pos = None;
+        let plan = [(Axis::Pan, from.pan), (Axis::Tilt, from.tilt)]
+            .map(|(a, at)| Some((a.positive().flip(), at + HOME_MARGIN)));
+        self.run(plan, Profile::homing())?;
+        self.pos = Some(Position { pan: 0, tilt: 0 });
+        Ok(Homing::FromMemory(from))
     }
 
     /// [`Ptz::home`] that says how it homed. With a listener each axis (tilt, then pan) is driven toward its
@@ -465,6 +510,13 @@ impl<B: Bus> Ptz<B> {
                 (QUIET_LISTEN * QUIET_LISTENS).as_millis()
             )));
         };
+        // Over a loud room the motor's own noise can pass for the stall long before the stop is reached.
+        if detector.quiet_dbfs > homing::QUIET_MAX_DBFS {
+            return Ok(ByEar::Unusable(format!(
+                "room too loud to hear the stop ({:.0} dBFS)",
+                detector.quiet_dbfs
+            )));
+        }
         let started = std::time::Instant::now();
         let mut left = axis.max() + HOME_MARGIN;
         while left > 0 {
@@ -1031,14 +1083,99 @@ mod tests {
     }
 
     #[test]
-    fn a_room_too_loud_to_hear_the_stop_runs_the_full_travel_and_still_homes() {
+    fn a_room_too_loud_to_judge_by_ear_is_homed_by_time() {
         let mut p = eared(3000, 500, |e| e.loud_room());
-        assert_eq!(
-            p.home_reporting().unwrap(),
-            Homing::ByEar { heard: [false; 2] }
+        let how = p.home_reporting().unwrap();
+        assert!(
+            matches!(&how, Homing::Timed(Some(why)) if why.contains("too loud")),
+            "{how:?}"
         );
         assert_eq!(p.bus().mech(), (0, 0));
         assert_eq!(halts(&p, Axis::Pan), 0);
+        assert!(moved(&p, Axis::Pan) >= PAN_MAX + HOME_MARGIN);
+    }
+
+    fn pose_path(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("cam-ptz-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("cam-ptz.pose")
+    }
+
+    /// A driver on a head at `(pan, tilt)` that remembers its position in `path`: one start of the daemon.
+    fn started(path: &std::path::Path, pan: u32, tilt: u32) -> Ptz<FakeBus> {
+        let mut p = Ptz::new(FakeBus::new(pan, tilt));
+        p.set_pose_file(pose::PoseFile::open(path));
+        p.init().unwrap();
+        p
+    }
+
+    #[test]
+    fn a_restart_drives_only_back_from_the_remembered_position() {
+        let path = pose_path("restart");
+        let mut p = started(&path, 3000, 500);
+        assert_eq!(p.home_on_start().unwrap(), Homing::Timed(None));
+        let at = Position {
+            pan: 4000,
+            tilt: 700,
+        };
+        p.goto(at).unwrap();
+        p.save_pose();
+
+        let mut p = started(&path, at.pan, at.tilt);
+        assert_eq!(p.home_on_start().unwrap(), Homing::FromMemory(at));
+        assert_eq!(p.bus().mech(), (0, 0));
+        assert_eq!(p.position(), Some(Position { pan: 0, tilt: 0 }));
+        assert_eq!(moved(&p, Axis::Pan), at.pan + HOME_MARGIN);
+        assert_eq!(moved(&p, Axis::Tilt), at.tilt + HOME_MARGIN);
+    }
+
+    #[test]
+    fn a_move_discards_the_position_until_the_head_rests_again() {
+        let path = pose_path("moving");
+        let mut p = started(&path, 0, 0);
+        p.home().unwrap();
+        p.save_pose();
+        assert!(path.exists());
+        p.begin_hold(
+            Axis::Pan,
+            Toward::Max,
+            Profile::homing(),
+            Duration::from_secs(5),
+            Duration::ZERO,
+        )
+        .unwrap();
+        p.poll_hold(Duration::ZERO).unwrap();
+        assert!(!path.exists(), "removed before the first pulse");
+        p.save_pose();
+        assert!(!path.exists(), "not written while the head moves");
+    }
+
+    #[test]
+    fn after_a_stop_nothing_is_saved_and_the_next_start_homes_in_full() {
+        let path = pose_path("stopped");
+        let mut p = started(&path, 3000, 500);
+        p.home().unwrap();
+        p.goto(Position {
+            pan: 100,
+            tilt: 100,
+        })
+        .unwrap();
+        p.stop().unwrap();
+        p.save_pose();
+        assert!(!path.exists());
+        let mut p = started(&path, 100, 100);
+        assert_eq!(p.home_on_start().unwrap(), Homing::Timed(None));
+    }
+
+    #[test]
+    fn the_home_button_runs_the_full_travel_even_with_a_remembered_position() {
+        let path = pose_path("button");
+        std::fs::write(&path, "10 10\n").unwrap();
+        // turned by hand since: not where the file says
+        let mut p = started(&path, 3000, 500);
+        p.home().unwrap();
+        assert_eq!(p.bus().mech(), (0, 0));
         assert!(moved(&p, Axis::Pan) >= PAN_MAX + HOME_MARGIN);
     }
 

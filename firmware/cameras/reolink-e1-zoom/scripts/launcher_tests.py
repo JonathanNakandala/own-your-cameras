@@ -109,6 +109,12 @@ class Launcher(unittest.TestCase):
         self.assertEqual(self.events(), ["init", "vendor", "ssh"])
         self.assertFalse((self.root / "mnt/para/cam.crashes").exists())
 
+    def test_vendor_boot_discards_the_saved_pan_tilt_position(self):
+        self.write("mnt/para/cam-ptz.pose", "6195 650\n")
+        self.boot()
+        self.wait_for(lambda: "vendor" in self.events())
+        self.assertFalse((self.root / "mnt/para/cam-ptz.pose").exists())
+
     def test_same_boot_reentry_never_starts_a_second_stack(self):
         self.boot()
         self.boot()

@@ -8,6 +8,7 @@ use super::args::{Opts, number};
 use crate::control_stop;
 use crate::ownership;
 use crate::ptz::i2c::{self, I2cBus};
+use crate::ptz::pose::{self, PoseFile};
 use crate::ptz::vendor_presets;
 use crate::ptz::{Position, Ptz};
 
@@ -75,11 +76,17 @@ pub fn run(runtime: &Path, args: &[String]) -> Result<ExitCode, CliError> {
             Some(vendor_presets::preset(&String::from_utf8(cfg)?, n)?)
         }
     };
+    ptz.set_pose_file(PoseFile::open(pose::PATH));
     ptz.init()?;
-    ptz.home()?;
-    if let Some(to) = target {
-        ptz.goto(to)?;
+    // `home` is the request to find the stops again; a move only needs to know where it starts from.
+    match target {
+        None => ptz.home()?,
+        Some(to) => {
+            ptz.home_on_start()?;
+            ptz.goto(to)?;
+        }
     }
+    ptz.save_pose();
     Ok(ExitCode::SUCCESS)
 }
 
