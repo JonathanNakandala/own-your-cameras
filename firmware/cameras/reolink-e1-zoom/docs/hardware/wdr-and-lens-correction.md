@@ -162,10 +162,20 @@ What it took: nothing in the driver. The one obstacle was our own HDAL wrapper (
 latch is released after a clean uninit when `CAM_HDAL_REINIT` is set. Production does not set it, and the latch is not
 released after a failed uninit.
 
-Not tested: more than four switches in a row (a soak of a few hundred would show a slow leak), a switch while a viewer
-is decoding with the sub stream also connected, a switch during an autofocus search, picture controls (brightness,
-sharpness...) after a rebuild (they may need applying again), and the daemon's own workers across a rebuild in
-production (the diagnostic's hardware thread and autofocus kept running and logged normal moves, but production's
+**Soak, 200 switches, one every 8 s, with a viewer on each stream:** all 200 rebuilt, 850-1030 ms each (median 910),
+clean exit, no kernel fault or failed buffer (two harmless `src obj is NULL` audio lines per build), file descriptors and
+threads flat. The daemon's resident memory grows about 5 kB per switch (4.8 MB at the start, 5.6 MB after 22 switches,
+6.4 MB after 200): a small leak, not yet found. For most of the run main delivered about 6 fps on both graphs (sub 4),
+and 15 fps for five minutes in the middle; a later run in better light held 15 fps across two switches, so the likely
+cause is auto exposure slowing the sensor in the dim early morning, which was not proven.
+
+**A rebuild loses the picture's orientation.** The sensor's direction reads mirrored before a switch and flipped after
+it (`Sensor dir` `M:1/F:0` to `M:0/F:1` in `/proc/hdal/vendor/isp/info`), and the picture is upside down. The hardware
+thread applies orientation once, at its start; it has to apply it again (and probably the picture controls) after every
+rebuild.
+
+Not tested: a switch during an autofocus search, picture controls (brightness, sharpness...) after a rebuild, and the
+daemon's own workers across a rebuild in production (the diagnostic's hardware thread and autofocus kept running and logged normal moves, but production's
 `on_ready`/`on_stopping` contract assumes one graph per process).
 
 ## Lens distortion
