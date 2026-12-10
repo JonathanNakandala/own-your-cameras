@@ -169,12 +169,13 @@ threads flat. The daemon's resident memory grows about 5 kB per switch (4.8 MB a
 and 15 fps for five minutes in the middle; a later run in better light held 15 fps across two switches, so the likely
 cause is auto exposure slowing the sensor in the dim early morning, which was not proven.
 
-**A rebuild loses the picture's orientation.** The sensor's direction reads mirrored before a switch and flipped after
-it (`Sensor dir` `M:1/F:0` to `M:0/F:1` in `/proc/hdal/vendor/isp/info`), and the picture is upside down. The hardware
-thread applies orientation once, at its start; it has to apply it again (and probably the picture controls) after every
-rebuild.
+**A rebuild resets the ISP, so the picture settings are applied again.** Without that the sensor's direction reads
+mirrored before a switch and flipped after it (`Sensor dir` `M:1/F:0` to `M:0/F:1` in `/proc/hdal/vendor/isp/info`),
+and the picture is upside down. The graph now tells its tuner when a rebuild streams again, and the hardware thread
+re-applies orientation, the IR mode and picture controls, and asks for an autofocus. Verified on the camera across two
+switches: `M:1/F:0` before and after, picture upright.
 
-Not tested: a switch during an autofocus search, picture controls (brightness, sharpness...) after a rebuild, and the
+Not tested: a switch during an autofocus search, each picture control (brightness, sharpness...) after a rebuild, and the
 daemon's own workers across a rebuild in production (the diagnostic's hardware thread and autofocus kept running and logged normal moves, but production's
 `on_ready`/`on_stopping` contract assumes one graph per process).
 

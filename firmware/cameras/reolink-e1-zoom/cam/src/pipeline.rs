@@ -177,6 +177,9 @@ pub trait Tuner {
     fn snapshot_done(&mut self, _result: Result<Vec<u8>, String>) {}
     /// A graph built with 3D noise reduction delivered both streams for [`TRIAL_PROVEN_MS`]: the trial is over.
     fn denoise_proven(&mut self) {}
+    /// A live switch built a new graph and it streams: the ISP started over, so its owner applies the picture
+    /// settings (orientation first of all) again.
+    fn graph_rebuilt(&mut self) {}
     /// A viewer joined the main stream and waits for a key frame. Read (and cleared) only while the main stream
     /// uses gradual decoder refresh, whose key frames are rare.
     fn key_frame_wanted(&mut self) -> bool {
@@ -1027,6 +1030,7 @@ where
                     "rebuild: streaming again {} ms after the request",
                     hw.now_ms() - since
                 );
+                tuner.graph_rebuilt();
             }
             on_ready();
             // A main stream other than stock, at startup or after a change, is on probation: the stream

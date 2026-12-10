@@ -138,16 +138,7 @@ impl<B: Bus, I: Isp, H: Hw, O: Platform> Device<B, I, H, O> {
             last_calibration: None,
             _controls_lease: None,
         };
-        if let Err(e) = device.apply_ir_mode() {
-            device.refused.push(format!("ir: {e}"));
-        }
-        for item in crate::isp_iq::ITEMS {
-            if let Some(v) = s.picture(item.key)
-                && let Err(e) = crate::isp_iq::apply(device.lens.isp_mut(), item.key, v)
-            {
-                device.refused.push(format!("{}: {e}", item.key));
-            }
-        }
+        device.apply_picture();
         for r in &device.refused {
             eprintln!("settings: {r}");
         }
@@ -157,6 +148,33 @@ impl<B: Bus, I: Isp, H: Hw, O: Platform> Device<B, I, H, O> {
         device.af.request(Trigger::Startup, Duration::ZERO);
         device.af_shown = device.af.state().to_string();
         Ok(device)
+    }
+
+    /// The IR mode and the picture controls, in force on the running graph; a refused one is reported.
+    fn apply_picture(&mut self) {
+        let s = self.store.settings().clone();
+        if let Err(e) = self.apply_ir_mode() {
+            self.refused.push(format!("ir: {e}"));
+        }
+        for item in crate::isp_iq::ITEMS {
+            if let Some(v) = s.picture(item.key)
+                && let Err(e) = crate::isp_iq::apply(self.lens.isp_mut(), item.key, v)
+            {
+                self.refused.push(format!("{}: {e}", item.key));
+            }
+        }
+    }
+
+    /// A live switch built a new graph, and the ISP started over with the sensor's own orientation (the picture
+    /// would be upside down) and default picture controls: apply the settings again, then focus once the picture
+    /// is there.
+    fn restore_after_rebuild(&mut self) {
+        let orientation = self.store.settings().orientation();
+        if let Err(e) = orientation.apply(self.lens.isp_mut()) {
+            self.refused.push(format!("orientation: {e}"));
+        }
+        self.apply_picture();
+        self.af.request(Trigger::Startup, self.now);
     }
 
     /// Ends a home at the `Default` preset (pan, tilt and zoom), so the pose after a start or a Home is always
@@ -821,6 +839,9 @@ impl<B: Bus + Send, I: Isp + Send, H: Hw + Send, O: Platform> Hardware for Devic
     }
     fn tick(&mut self, now: Duration) -> Result<Option<Duration>, String> {
         self.now = now;
+        if self.media.take_rebuilt() {
+            self.restore_after_rebuild();
+        }
         if let Err(e) = self.ptz.checkpoint() {
             self.preset = None;
             return Err(e.to_string());

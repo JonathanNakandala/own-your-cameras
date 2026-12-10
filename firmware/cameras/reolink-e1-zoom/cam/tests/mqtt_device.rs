@@ -1692,3 +1692,53 @@ fn a_new_name_creates_a_preset_and_removing_it_takes_it_out_of_the_table() {
     );
     assert_eq!(d.preset_names().unwrap(), before);
 }
+
+#[test]
+fn a_rebuilt_graph_gets_the_orientation_and_picture_settings_again() {
+    use cam::pipeline::Tuner;
+    let isp = Arc::new(std::sync::Mutex::new(FakeIsp::new(0, 209)));
+    let owner = owner(Some("flip = true\n"));
+    let media = Arc::clone(&owner.media);
+    let mut d = Device::new(
+        Ptz::new(FakeBus::new(3000, 500)),
+        Lens::new(SharedIsp(isp.clone())),
+        Ir::new(FakeHw::new(1800)),
+        Os,
+        ZfTable {
+            lens: 1,
+            backlash: 0,
+            points: vec![
+                Point {
+                    zoom: 0,
+                    focus: 209,
+                },
+                Point {
+                    zoom: 1024,
+                    focus: 800,
+                },
+            ],
+        },
+        owner,
+    )
+    .unwrap();
+    // Item 44 is the sensor orientation.
+    let orientations = |isp: &Arc<std::sync::Mutex<FakeIsp>>| -> Vec<Vec<u32>> {
+        isp.lock()
+            .unwrap()
+            .sets()
+            .iter()
+            .filter(|s| s.item == 44)
+            .map(|s| s.words[..3].to_vec())
+            .collect()
+    };
+    let at_start = orientations(&isp);
+    assert_eq!(at_start.len(), 1);
+    isp.lock().unwrap().clear_sets();
+    d.tick(Duration::from_secs(1)).unwrap();
+    assert!(orientations(&isp).is_empty(), "nothing was rebuilt");
+    (&*media).graph_rebuilt();
+    d.tick(Duration::from_secs(2)).unwrap();
+    assert_eq!(orientations(&isp), at_start, "the same orientation, once");
+    d.tick(Duration::from_secs(3)).unwrap();
+    assert_eq!(orientations(&isp).len(), 1);
+}

@@ -21,6 +21,8 @@ struct State {
     reports: u64,
     /// The markers of the trials this start runs (or holds back: `true`), 3D noise reduction and HDR, until proven.
     trials: Vec<(crate::denoise::Trial, bool)>,
+    /// A new graph streams and the ISP's owner has not applied the picture settings to it yet.
+    rebuilt: bool,
     /// This start builds the HDR graph on trial.
     hdr_on_trial: bool,
     /// Raised by the main hub when a viewer subscribes (see `Hub::on_subscribe_wants_key`).
@@ -131,6 +133,11 @@ impl Handoff {
         self.state().pending.hdr = Some(on);
     }
 
+    /// Whether a new graph started since the last call (see [`Tuner::graph_rebuilt`]).
+    pub fn take_rebuilt(&self) -> bool {
+        std::mem::take(&mut self.state().rebuilt)
+    }
+
     pub fn request_main(&self, m: MainStream) {
         self.state().pending.main = Some(m);
     }
@@ -177,6 +184,10 @@ impl Tuner for &Handoff {
 
     fn initial(&mut self) -> MediaTuning {
         self.state().initial
+    }
+
+    fn graph_rebuilt(&mut self) {
+        self.state().rebuilt = true;
     }
 
     fn denoise_proven(&mut self) {
