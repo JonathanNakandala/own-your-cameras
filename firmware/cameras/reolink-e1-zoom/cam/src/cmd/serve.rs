@@ -432,6 +432,11 @@ pub fn diagnostic_with<
             PipelineConfig::e1_zoom().with_sub(codec, mode)
         });
     let mut media_config = media_config;
+    // Experiment: `CAM_DIAG_DIRECT=1` runs the capture in direct mode.
+    if std::env::var_os("CAM_DIAG_DIRECT").is_some() {
+        hdal::set_direct(true);
+        eprintln!("diagnostic: direct mode");
+    }
     if let Some((over, dim)) = d.sensor {
         hdal::set_sensor_override(Some(over));
         if let Some(dim) = dim {

@@ -404,6 +404,23 @@ impl Backend for Sys {
             )?;
             self.shdr[1] = Some(second as u32);
         }
+        if crate::direct() {
+            let mut func = h::_HD_VIDEOCAP_FUNC_CONFIG {
+                out_func: OUT_FUNC_DIRECT,
+                ..Default::default()
+            };
+            // SAFETY: `func` is a `HD_VIDEOCAP_FUNC_CONFIG`, the 8-byte struct this param id takes.
+            check(
+                Step::VideocapOpenIo,
+                ioctl_capture::result(|| unsafe {
+                    h::hd_videocap_set(
+                        path as _,
+                        CAP_PARAM_FUNC_CONFIG,
+                        (&mut func as *mut h::_HD_VIDEOCAP_FUNC_CONFIG).cast(),
+                    )
+                }),
+            )?;
+        }
         Ok(PathId(path as u32))
     }
 
@@ -633,6 +650,11 @@ const PXLFMT_NVX2: u32 = 0x610c_2420;
 /// without it the driver logs `3dnr ref path enable = 0, buffer = 0, drop frame` and every output stalls [V].
 const REF_OUT_FUNC: u32 = 0x0000_0800;
 const PROC_PARAM_FUNC_CONFIG: h::_HD_VIDEOPROC_PARAM_ID = 24;
+/// `HD_VIDEOCAP_PARAM_FUNC_CONFIG` (id 5: its place in the parameter enum, whose neighbours match the ids used here)
+/// and the `HD_VIDEOCAP_OUTFUNC_DIRECT` / `HD_VIDEOPROC_INFUNC_DIRECT` bits of direct mode ([`crate::set_direct`]).
+const CAP_PARAM_FUNC_CONFIG: h::_HD_VIDEOCAP_PARAM_ID = 5;
+const OUT_FUNC_DIRECT: u32 = 1;
+const IN_FUNC_DIRECT: u32 = 1;
 /// `HD_VIDEOENC_PARAM_FUNC_CONFIG` (id 26 in `libhdal`'s encoder parameter table [D]) and the `in_func` of
 /// stock's main encoder (`func 00000002` in `venc/info` [V]).
 const ENC_PARAM_FUNC_CONFIG: h::_HD_VIDEOENC_PARAM_ID = 26;
@@ -738,6 +760,25 @@ impl EncBackend for Sys {
                 )
             }),
         )?;
+        if crate::direct() {
+            // Must be on the control path, before any output path opens the processor in the kernel: the driver copies
+            // the input's functions at open, and without this the capture's bind fails ("cannot bind before vprc open").
+            let mut func = h::_HD_VIDEOPROC_FUNC_CONFIG {
+                in_func: IN_FUNC_DIRECT,
+                ..Default::default()
+            };
+            // SAFETY: `func` is a `HD_VIDEOPROC_FUNC_CONFIG`, the 16-byte struct this param id takes.
+            check(
+                Step::VideoprocSetDevConfig,
+                ioctl_capture::result(|| unsafe {
+                    h::hd_videoproc_set(
+                        ctrl.0 as _,
+                        PROC_PARAM_FUNC_CONFIG,
+                        (&mut func as *mut h::_HD_VIDEOPROC_FUNC_CONFIG).cast(),
+                    )
+                }),
+            )?;
+        }
         // FUNC_AF turns on the VA (sharpness) statistics the kernel AF searches on.
         let mut ctl = h::HD_VIDEOPROC_CTRL {
             func: h::HD_VIDEOPROC_FUNC_AF | if shdr_requested() { PROC_FUNC_SHDR } else { 0 },
@@ -767,6 +808,24 @@ impl EncBackend for Sys {
                 h::hd_videoproc_open(h::HD_VIDEOPROC_0_IN_0 as _, out_id as _, &mut path)
             }),
         )?;
+        // Repeated on the first output path, as it ran on the camera; alone it is not enough.
+        if out == 0 && crate::direct() {
+            let mut func = h::_HD_VIDEOPROC_FUNC_CONFIG {
+                in_func: IN_FUNC_DIRECT,
+                ..Default::default()
+            };
+            // SAFETY: `func` is a `HD_VIDEOPROC_FUNC_CONFIG`, the 16-byte struct this param id takes.
+            check(
+                Step::VideoprocOpen,
+                ioctl_capture::result(|| unsafe {
+                    h::hd_videoproc_set(
+                        path as _,
+                        PROC_PARAM_FUNC_CONFIG,
+                        (&mut func as *mut h::_HD_VIDEOPROC_FUNC_CONFIG).cast(),
+                    )
+                }),
+            )?;
+        }
         Ok(PathId(path as u32))
     }
 
@@ -820,6 +879,7 @@ impl EncBackend for Sys {
             }),
         )?;
         let mut func = h::_HD_VIDEOPROC_FUNC_CONFIG {
+            in_func: if crate::direct() { IN_FUNC_DIRECT } else { 0 },
             out_func: REF_OUT_FUNC,
             ..Default::default()
         };

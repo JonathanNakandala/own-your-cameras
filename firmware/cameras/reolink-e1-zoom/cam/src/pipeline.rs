@@ -719,7 +719,11 @@ impl Graph {
                 errs.push(e);
             }
         };
-        if let (true, Some(io)) = (self.cap_started, self.cap_io) {
+        // The capture stops first, so nothing is produced into a stopped consumer; in direct mode the driver wants the
+        // processor stopped before it.
+        let direct = hdal::direct();
+        let cap = self.cap_io.filter(|_| self.cap_started);
+        if let Some(io) = cap.filter(|_| !direct) {
             note(hw.videocap_stop(io));
         }
         let jpeg = std::mem::take(&mut self.jpeg);
@@ -728,6 +732,9 @@ impl Graph {
         }
         for p in self.proc_started.drain(..) {
             note(hw.videoproc_stop(p));
+        }
+        if let Some(io) = cap.filter(|_| direct) {
+            note(hw.videocap_stop(io));
         }
         if let (true, Some(e)) = (jpeg.running, jpeg.enc) {
             note(hw.videoenc_stop(e));

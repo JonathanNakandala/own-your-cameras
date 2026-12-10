@@ -48,6 +48,20 @@ pub(crate) fn sensor_override() -> Option<SensorOverride> {
     *SENSOR_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+static DIRECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Experiment only (`cam serve --diagnostic` with `CAM_DIAG_DIRECT`): direct mode, where the capture engine streams into
+/// the video processor line by line instead of writing raw frames to memory. Set before the graph is built. The driver
+/// wants the processor stopped before the capture.
+pub fn set_direct(on: bool) {
+    DIRECT.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether [`set_direct`] asked for direct mode.
+pub fn direct() -> bool {
+    DIRECT.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// An HDAL path id returned by `hd_*_open`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PathId(pub u32);
