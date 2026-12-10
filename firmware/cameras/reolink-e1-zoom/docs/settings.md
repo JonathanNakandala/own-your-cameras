@@ -120,7 +120,7 @@ experiment"): more shadow and window detail in a night scene, no crushed blacks.
 | sensor | one frame, 30 fps | two frames (stagger mode), one picture from each pair, 15 pictures/s |
 | raw format | 10-bit | 12-bit compressed (NRX), a third less memory |
 | memory | one pool of 4 sensor-size blocks | raw 2 x 8.6 MB, main output 3 x 4.2 MB, sub and snapshots 2 x 1.9 MB |
-| main stream | up to 2592x1944 | at most 1920x1440 at 15 fps; a larger request runs 1920x1440 |
+| main stream | up to 2592x1944 | up to 2592x1944 at 15 fps with direct capture; without it at most 1920x1440, and a larger request runs 1920x1440 |
 | 3D noise reduction | with the full-size main stream | none (the graph is the plain one) |
 
 It is read at the start, on a trial of its own as 3D noise reduction has one (`/mnt/para/cam-hdr.trial`, [`crate::denoise`]):

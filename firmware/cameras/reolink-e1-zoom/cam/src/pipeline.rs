@@ -250,8 +250,8 @@ fn denoise_pools() -> Vec<MemPool> {
 
 /// The HDR graph's pools as measured on the camera (`docs/hardware/wdr-and-lens-correction.md`): two compressed
 /// two-plane raw frames, three outputs of the 1920x1440 main stream and two of the sub stream and the snapshots,
-/// 33.6 MB with the encoder ring in an area of 47.5 MiB. In the order that was measured; the main output cannot be
-/// bigger than 1920x1440 ([`hdr_graph_main`]).
+/// 33.6 MB with the encoder ring in an area of 47.5 MiB. In the order that was measured; without direct capture the
+/// main output cannot be bigger than 1920x1440 ([`hdr_graph_main`]).
 fn hdr_pools() -> Vec<MemPool> {
     vec![
         MemPool {
@@ -283,6 +283,12 @@ fn direct_pools(normal: &[MemPool], denoise: bool, hdr: bool) -> Vec<MemPool> {
     if hdr || denoise {
         let raw = normal.iter().map(|p| p.blk_size).max().unwrap_or(0);
         pools.extend(normal.iter().copied().filter(|p| p.blk_size != raw));
+        if hdr {
+            // The room the raw frames leave holds a full-size main output: its blocks (the biggest left) grow.
+            if let Some(main) = pools.iter_mut().max_by_key(|p| p.blk_size) {
+                main.blk_size = FULL_YUV_BYTES;
+            }
+        }
     } else {
         pools.extend(denoise_pools().into_iter().take(2));
         pools.extend(normal.iter().map(|p| MemPool { blk_cnt: 3, ..*p }));
@@ -290,18 +296,24 @@ fn direct_pools(normal: &[MemPool], denoise: bool, hdr: bool) -> Vec<MemPool> {
     pools
 }
 
-/// The widest main stream of the HDR graph.
-const HDR_MAX_WIDTH: u32 = 1920;
+/// One full-size picture out of the processor: 2592x1944, 12 bits a pixel.
+const FULL_YUV_BYTES: u32 = 2592 * 1944 * 3 / 2;
 /// The HDR graph makes one picture from two sensor frames: half the sensor's rate.
 pub const HDR_MAX_FPS: u32 = 15;
 
-/// `spec` as the HDR graph can run it: at most 1920x1440 and [`HDR_MAX_FPS`].
-fn hdr_graph_main(spec: EncSpec) -> EncSpec {
-    if spec.dim.w <= HDR_MAX_WIDTH && spec.fps <= HDR_MAX_FPS {
+/// The widest main stream of the HDR graph: the full frame with direct capture, which frees the memory for it.
+fn hdr_max_width(direct: bool) -> u32 {
+    MAIN_SIZES[if direct { 0 } else { 1 }].w
+}
+
+/// `spec` as the HDR graph can run it: at most [`hdr_max_width`] and [`HDR_MAX_FPS`].
+fn hdr_graph_main(spec: EncSpec, direct: bool) -> EncSpec {
+    let widest = hdr_max_width(direct);
+    if spec.dim.w <= widest && spec.fps <= HDR_MAX_FPS {
         return spec;
     }
     MainStream {
-        dim: if spec.dim.w > HDR_MAX_WIDTH {
+        dim: if spec.dim.w > widest {
             MAIN_SIZES[1]
         } else {
             spec.dim
@@ -499,11 +511,14 @@ impl Graph {
         self.hdr = hdr;
         self.direct = hdal::direct();
         if hdr {
-            let capped = hdr_graph_main(streams[0]);
+            let capped = hdr_graph_main(streams[0], self.direct);
             if capped != streams[0] {
                 eprintln!(
-                    "main stream: HDR runs at most {HDR_MAX_WIDTH} wide and {HDR_MAX_FPS} fps; running {}x{} {} fps",
-                    capped.dim.w, capped.dim.h, capped.fps
+                    "main stream: HDR runs at most {} wide and {HDR_MAX_FPS} fps; running {}x{} {} fps",
+                    hdr_max_width(self.direct),
+                    capped.dim.w,
+                    capped.dim.h,
+                    capped.fps
                 );
                 streams[0] = capped;
             }
@@ -1213,7 +1228,7 @@ where
                         let spec = if g.denoise {
                             want.spec()
                         } else if g.hdr {
-                            hdr_graph_main(want.spec())
+                            hdr_graph_main(want.spec(), g.direct)
                         } else {
                             plain_graph_main(want.spec())
                         };

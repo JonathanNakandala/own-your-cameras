@@ -56,6 +56,30 @@ with it off none did, so that was where the search landed after a rebuild.
 
 Not compared: HDR direct against HDR normal, night/IR, moving subjects.
 
+## Full-resolution HDR
+
+With the raw frames gone there is room for a 2592x1944 main stream in HDR: 15 fps for the whole run, no failed
+buffer request, 5.4 MB of graphics memory free, clean exit (a run of about a minute).
+
+## HDR with 3D noise reduction
+
+**Not possible in direct mode.** Both functions start and one frame comes out, then the processor overflows
+(`IFE Buffer overflow`, `ime: direct mode frame error`): the HDR sensor mode delivers a line every 13.3 us and the
+driver puts the front end's own limit at 12.9 us at this width, which leaves nothing for the reference traffic. The
+same with every companion function of noise reduction (WDR and the rest) left off.
+
+**Possible with direct capture off, as an experiment that is not in the code**, at 2592x1944:
+
+- 10 fps instead of 15 (the capture failed to get a raw buffer 485 times in about a minute: only two fit);
+- no snapshot stream, whose encoder and buffers had to go;
+- a smaller main encoder ring (1.6 s at 6 Mbit/s instead of 3 s at 8.2; the driver wants at least 1.5 s);
+- about 180 kB of graphics memory left; picture sharp, no overflow, clean exit.
+
+It took: pools of 480 000 x 2, 3 850 000 x 2, 5 680 000 x 2 and 7 580 000 x 2 bytes; naming the SHDR function again
+in the control write that enables noise reduction (`videoproc_enable_3dnr` replaces the functions, which would switch
+HDR off); and letting `main_hdr` and `isp_3dnr` both take effect. Not measured: whether the picture is less noisy
+than HDR alone, and anything longer than a minute.
+
 ## One-hour run
 
 3D noise reduction, 2592x1944 at 30 fps, autofocus on, a viewer on each stream, a pan/tilt move every ten minutes

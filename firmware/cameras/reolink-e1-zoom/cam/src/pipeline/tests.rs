@@ -1707,7 +1707,7 @@ fn direct_mode_drops_the_raw_pool_and_adds_one_for_the_small_blocks() {
     );
     assert_eq!(
         sizes(&direct_pools(&hdr_pools(), false, true)),
-        [(16_384, 4), (4_200_000, 3), (1_900_000, 2)]
+        [(16_384, 4), (7_558_272, 3), (1_900_000, 2)]
     );
     let single = [PipelineConfig::e1_zoom().cap.pool];
     assert_eq!(
