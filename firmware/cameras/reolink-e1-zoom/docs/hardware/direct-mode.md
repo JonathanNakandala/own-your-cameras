@@ -56,8 +56,18 @@ with it off none did, so that was where the search landed after a rebuild.
 
 Not compared: HDR direct against HDR normal, night/IR, moving subjects.
 
+## One-hour run
+
+3D noise reduction, 2592x1944 at 30 fps, autofocus on, a viewer on each stream, a pan/tilt move every ten minutes
+(`captures/quality/scripts/direct_soak.sh`). Sampled every minute:
+
+- main 30.0 fps and sub 10.0 fps in all 60 samples, no decode errors;
+- no failed buffer request, free graphics memory the same in every sample (14.9 MB);
+- the daemon's resident memory went from 5.0 to 5.4 MB, nearly all in the first half hour;
+- five kernel error lines in the first minute, none in the other 59; clean exit.
+
 ## Not tested
 
-A live rebuild between HDR and direct; lens correction (the driver refuses digital image stabilisation in direct mode);
+Runs longer than an hour; night and IR; a live rebuild between HDR and direct; lens correction (the driver refuses digital image stabilisation in direct mode);
 30 fps without 3D noise reduction; autofocus accuracy; CPU or temperature differences beyond noise (busy time was about
 the same).
