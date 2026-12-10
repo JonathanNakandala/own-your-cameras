@@ -164,10 +164,15 @@ latch is now released after a clean uninit, and never after a failed one.
 
 **Soak, 200 switches, one every 8 s, with a viewer on each stream:** all 200 rebuilt, 850-1030 ms each (median 910),
 clean exit, no kernel fault or failed buffer (two harmless `src obj is NULL` audio lines per build), file descriptors and
-threads flat. The daemon's resident memory grows about 5 kB per switch (4.8 MB at the start, 5.6 MB after 22 switches,
-6.4 MB after 200): a small leak, not yet found. For most of the run main delivered about 6 fps on both graphs (sub 4),
+threads flat. The daemon's resident memory grew
+about 5 kB per switch (see below). For most of the run main delivered about 6 fps on both graphs (sub 4),
 and 15 fps for five minutes in the middle; a later run in better light held 15 fps across two switches, so the likely
 cause is auto exposure slowing the sensor in the dim early morning, which was not proven.
+
+**The leak was in `libhdal` [D, V].** `hd_logger_init_p` attaches 24 bytes of shared memory (`shmget` key
+`0x474f4c48`, a process-shared mutex) with `shmat` at every init; `hd_logger_uninit_p` only calls `gmlib_proc_close` and
+never `shmdt`. Each rebuild left one mapping and its page (5 attachments after 4 switches, 15 after 14; the heap did not
+grow). The daemon now detaches the older ones after each init (`hdal/src/sys/logger_leak.rs`).
 
 **A rebuild resets the ISP, so the picture settings are applied again.** Without that the sensor's direction reads
 mirrored before a switch and flipped after it (`Sensor dir` `M:1/F:0` to `M:0/F:1` in `/proc/hdal/vendor/isp/info`),

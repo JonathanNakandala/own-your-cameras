@@ -8,6 +8,7 @@
 
 mod audio;
 pub mod ioctl_capture;
+mod logger_leak;
 #[cfg(test)]
 mod test_ffi;
 #[cfg(test)]
@@ -232,12 +233,14 @@ impl Backend for Sys {
                 code: h::HD_ERR_INIT,
             });
         }
+        let logger = logger_leak::snapshot();
         // SAFETY: exclusive process owner; vendor shutdown is still an operator precondition.
         check(
             Step::CommonInit,
             ioctl_capture::result(|| unsafe { h::hd_common_init(0) }),
         )?;
         self.common = true;
+        logger_leak::detach_orphans(&logger);
         Ok(())
     }
 
