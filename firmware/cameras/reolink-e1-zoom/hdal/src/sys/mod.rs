@@ -644,17 +644,23 @@ const PROC_OUT: [u32; 3] = [
 /// (`hd_videoproc_set`, PARAM_CTRL, 0x396e0 [D]); only `0x10000` reads `ref_path_3dnr`. What WDR and colour
 /// noise reduction do is measured in `docs/hardware/isp-iq.md`.
 const FUNC_3DNR: u32 = 0x0001_0000;
-/// Lifts the shadows; on in every graph.
+/// Lifts the shadows. On in every graph but HDR without noise reduction, where it adds grain and loses detail.
 const FUNC_WDR: u32 = 0x0002_0000;
 /// The processor fuses the sensor's two exposures.
 const PROC_FUNC_SHDR: u32 = 0x0004_0000;
-/// What the vendor stack enables together with 3D noise reduction: colour noise reduction and its statistics.
-const FUNC_3DNR_COMPANIONS: u32 = 0x0080_0000 | 0x0100_0000;
+/// What the vendor stack enables together with 3D noise reduction: WDR, colour noise reduction and the noise
+/// reduction statistics.
+const FUNC_3DNR_COMPANIONS: u32 = FUNC_WDR | 0x0080_0000 | 0x0100_0000;
 
 /// The control functions of every graph. FUNC_AF turns on the VA (sharpness) statistics the kernel AF
 /// searches on.
 fn base_func() -> u32 {
-    h::HD_VIDEOPROC_FUNC_AF | FUNC_WDR | if shdr_requested() { PROC_FUNC_SHDR } else { 0 }
+    h::HD_VIDEOPROC_FUNC_AF
+        | if shdr_requested() {
+            PROC_FUNC_SHDR
+        } else {
+            FUNC_WDR
+        }
 }
 /// `HD_VIDEO_PXLFMT_YUV420_NVX2`, the compressed format of the reference path (libhdal's `NVX2` entry [D]).
 const PXLFMT_NVX2: u32 = 0x610c_2420;

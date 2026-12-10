@@ -75,7 +75,7 @@ the live readback). Failed logins count toward the stock web API's own lockout.
 ## 3D noise reduction in the video processor (`isp_3dnr`)
 
 The stock stack runs the processor with `ctrl func 03830000` and `3dnr_ref 4` (`/proc/hdal/vprc/info` [V]); `cam`
-without the setting runs `02020000` (autofocus statistics and WDR; `02060000` in HDR), so no temporal noise reduction
+without the setting runs `02020000` (autofocus statistics and WDR; `02040000` in HDR), so no temporal noise reduction
 smooths the sensor noise before the encoder and night frames are grainy. What `libhdal` does with the bits of
 `HD_VIDEOPROC_CTRL.func` (`hd_videoproc_set`, PARAM_CTRL, 0x396e0 [D]):
 
@@ -91,8 +91,9 @@ smooths the sensor noise before the encoder and night frames are grainy. What `l
 | `0x01000000` | `0x200` | `FUNC_3DNR_STA`, set by stock |
 | `0x04000000` | `0x800` | not set by stock |
 
-The names are those of the SDK header (`hd_videoprocess.h` in the `opennovatek` repository). `cam` sets WDR in every
-graph, and colour noise reduction and the statistics bit, as stock does, whenever noise reduction is on.
+The names are those of the SDK header (`hd_videoprocess.h` in the `opennovatek` repository). Whenever noise
+reduction is on, `cam` sets WDR, colour noise reduction and the statistics bit, as stock does. Without it, WDR is set
+except in HDR (measured below).
 
 ### What WDR and colour noise reduction do [V]
 
