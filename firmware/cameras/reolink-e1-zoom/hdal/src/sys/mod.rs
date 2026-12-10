@@ -642,7 +642,8 @@ const PROC_OUT: [u32; 3] = [
 /// `/proc/hdal/vprc/info` of stock firmware 4417 [V]. `libhdal` turns each into a kernel flow flag
 /// (`hd_videoproc_set`, PARAM_CTRL, 0x396e0 [D]): `0x10000` is 3D noise reduction (flow flag 8, and the only
 /// bit that reads `ref_path_3dnr`), `0x20000` flow flag 1, `0x800000` flow flag 0x80, `0x1000000` flow flag
-/// 0x200. The three others are enabled as stock does; what they switch is not named by any string.
+/// 0x200. The three others are WDR, colour noise reduction and 3D noise reduction statistics (names from the SDK's
+/// `hd_videoprocess.h`), enabled as stock does; what WDR and colour NR do is measured in `docs/hardware/isp-iq.md`.
 /// `HD_VIDEOPROC_FUNC_SHDR`: the processor fuses the two exposures (experiment only).
 const PROC_FUNC_SHDR: u32 = 0x0004_0000;
 const FUNC_3DNR: u32 = 0x0001_0000;

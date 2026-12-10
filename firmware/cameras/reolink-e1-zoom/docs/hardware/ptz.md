@@ -90,7 +90,10 @@ The two axes run independently: the driver starts both before it waits for eithe
     quiet −46 dBFS; pan runs at −41 and stalls at −27; tilt runs at −39…−38 and stalls at −33, 2 dB from
     rule A on either side. Once, at a cold boot, "quiet" read −29 dBFS; rule B still heard the stop.
   - Not handled: a sound of its own that lasts ≥0.7 s and is 11 dB above the quiet room (speech, a TV,
-    talkback on the speaker) halts the axis early, and the head then thinks it is at the stop.
+    talkback on the speaker) halts the axis early, and the head then thinks it is at the stop. Seen [V]: in a room at
+    −36…−38 dBFS the pan "heard the stop" after 2.2 s (typically 8 s from the vendor's boot pose), and every preset
+    then pointed somewhere else. Timed homing the same day put the `Default` preset within 18 px of itself across a
+    daemon restart, and within 1 px across moves inside one run.
 - Timed `home`: pan 7360+100 steps with bit 1, tilt 1240+100 steps with bit 0, both at once. Afterwards the driver's
   position is (0, 0). `goto(x, y)` then moves the difference. The driver keeps the position only inside one
   process: every `cam ptz` invocation that moves homes first, by time (12 s from anywhere).

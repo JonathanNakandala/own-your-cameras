@@ -82,16 +82,37 @@ noise before the encoder and night frames are grainy. What `libhdal` does with t
 | HDAL bit | Kernel flow flag | Notes |
 |---|---|---|
 | `0x00010000` | `0x08` | 3D noise reduction; the only bit that reads `ref_path_3dnr` |
-| `0x00020000` | `0x01` | set by stock |
-| `0x00040000` | `0x02` | not set by stock |
-| `0x00080000` | `0x04` | not set by stock |
+| `0x00020000` | `0x01` | `FUNC_WDR`, set by stock (measured below) |
+| `0x00040000` | `0x02` | `FUNC_SHDR`, not set by stock |
+| `0x00080000` | `0x04` | `FUNC_DEFOG`, not set by stock |
 | `0x00400000` | `0xc0` | not set by stock |
-| `0x00800000` | `0x80` | set by stock |
+| `0x00800000` | `0x80` | `FUNC_COLORNR`, set by stock (measured below) |
 | `0x02000000` | `0x100` | autofocus statistics (`HD_VIDEOPROC_FUNC_AF`) |
-| `0x01000000` | `0x200` | set by stock |
+| `0x01000000` | `0x200` | `FUNC_3DNR_STA`, set by stock |
 | `0x04000000` | `0x800` | not set by stock |
 
-The strings of the kernel flow module name the functions but not which bit is which; `cam` sets the bits stock sets.
+The names are those of the SDK header (`hd_videoprocess.h` in the `opennovatek` repository); `cam` sets the bits stock
+sets whenever noise reduction is on.
+
+### What WDR and colour noise reduction do [V]
+
+One camera, one view (a bright window and a dim kitchen), daylight, 2592x1944 H.265 CBR 6000 kbit/s at 10 fps, each
+bit switched on its own by a live graph rebuild. Shadow = median luma of the dim corner; noise = median temporal
+standard deviation there; detail = mean Laplacian of a wooden floor.
+
+| 3D noise reduction | WDR | ColorNR | Shadow | Noise | Detail |
+|---|---|---|---|---|---|
+| on | on | on | 49, 50 (two runs) | 1.06 | 5.1 |
+| on | off | on | 39 | 0.97 | 5.3 |
+| on | on | off | 49 | 1.07 | 5.2 |
+| on | off | off | 40 | 1.00 | 5.3 |
+| off | off | off | 38, 41 | 2.7, 2.9 | 4.4 |
+| off | on | off | 50 | 3.0 | 4.5 |
+| off | off | on | 42 | 3.0 | 4.5 |
+
+WDR lifts the shadows by about 10 levels in 255, with or without noise reduction, at little cost; it did nothing for
+the blown-out window (that takes HDR). ColorNR made no measurable difference to luma or chroma noise in daylight; night
+was not tested.
 Other decoded values [D]:
 
 - `ref_path_3dnr` is a processor output path id; the driver uses its low byte minus one, so `HD_VIDEOPROC_0_OUT_n`
