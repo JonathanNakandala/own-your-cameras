@@ -1161,27 +1161,33 @@ fn a_setting_that_is_off_builds_the_plain_graph() {
 }
 
 #[test]
-fn a_resolution_change_is_refused_with_denoise_and_nothing_stops() {
+fn with_denoise_a_new_resolution_waits_for_the_next_start_and_the_rest_applies() {
     let mut hw = Fake::default();
     let mut tuner = denoising(full_main(15));
+    let want = MainStream { fps: 10, ..small() };
     tuner.requests = vec![(
         20,
         MediaTuning {
-            main: Some(small()),
+            main: Some(want),
             ..Default::default()
         },
     )];
     let frames = run_tuned(&mut hw, &mut tuner, 120).expect("runs");
+    // Not a refusal: that would save the full size over the user's choice.
     assert!(
-        tuner.reports.iter().any(|r| matches!(
-            r,
-            Tuned::Main { applied, refused: Some(_), .. } if applied.dim.w == 2592
-        )),
+        tuner
+            .reports
+            .iter()
+            .all(|r| matches!(r, Tuned::Main { refused: None, .. } | Tuned::Audio { .. })),
         "{:?}",
         tuner.reports
     );
-    // Refused before any hardware call: no retune, no extra stop (teardown stops two outputs and the JPEG).
-    assert_eq!(count(&hw, "videoenc_retune"), 0);
+    let Some(Tuned::Main { applied, .. }) = tuner.reports.last() else {
+        panic!("{:?}", tuner.reports)
+    };
+    assert_eq!((applied.dim.w, applied.fps), (2592, 10));
+    assert_eq!(count(&hw, "videoenc_retune"), 1);
+    // The reference path keeps running: only teardown stops the processor outputs.
     assert_eq!(count(&hw, "videoproc_stop"), 3);
     assert!(frames.iter().filter(|f| f.stream == 0).count() > 10);
 }

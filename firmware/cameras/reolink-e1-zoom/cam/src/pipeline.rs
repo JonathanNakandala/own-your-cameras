@@ -289,6 +289,13 @@ const HDR_DENOISE_SENSOR_FPS: u32 = 20;
 /// The main encoder ring of that graph (the driver wants at least 1500 ms).
 const HDR_DENOISE_RING_MS: u32 = 1600;
 
+/// `want` at the size the running graph has. With 3D noise reduction the reference frame must match the sensor's, so
+/// another size waits for the next start; asking the driver would be refused, and a refusal saves what runs over the
+/// user's choice.
+fn at_size(want: MainStream, dim: hdal::Dim) -> EncSpec {
+    MainStream { dim, ..want }.spec()
+}
+
 /// `spec` as HDR with 3D noise reduction can run it.
 fn hdr_denoise_main(spec: EncSpec) -> EncSpec {
     if spec.fps <= HDR_DENOISE_MAX_FPS && spec.bitrate_bps <= HDR_DENOISE_MAX_BITRATE {
@@ -1298,9 +1305,9 @@ where
                     if let Some(want) = request.main {
                         // The plain graph runs a capped frame rate; the persisted wish stays as the user set it.
                         let spec = if g.hdr && g.denoise {
-                            hdr_denoise_main(want.spec())
+                            hdr_denoise_main(at_size(want, g.cap_dim))
                         } else if g.denoise {
-                            want.spec()
+                            at_size(want, g.cap_dim)
                         } else if g.hdr {
                             hdr_graph_main(want.spec(), g.direct)
                         } else {

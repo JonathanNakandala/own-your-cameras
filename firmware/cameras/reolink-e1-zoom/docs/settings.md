@@ -180,8 +180,8 @@ uses it after the next reboot. It needs the **2592x1944** main stream: the video
 compares each frame with the previous one at the processor's input size, and the main encoder reads that frame
 directly. With another main size, including the 1920x1440 first-run default, the setting is stored and the daemon runs
 the plain graph (and says so in its log): the setting only has an effect once the main stream is 2592x1944.
-While it runs, a change of `main_resolution` away from 2592x1944 is refused (the stream would stall) and the
-setting snaps back; `main_fps` and `main_bitrate` change live as usual. Night frames carry about 65 % less noise
+While it runs, a change of `main_resolution` away from 2592x1944 is saved but takes effect at the next start (live,
+the stream would stall); `main_fps` and `main_bitrate` change live as usual. Night frames carry about 65 % less noise
 at the same bitrate ([hardware/isp-iq.md](hardware/isp-iq.md#3d-noise-reduction-in-the-video-processor-isp_3dnr)).
 
 Safety: a start with the setting on writes the marker `/mnt/para/cam-3dnr.trial` before building the graph and
