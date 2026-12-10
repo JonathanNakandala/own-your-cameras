@@ -214,6 +214,7 @@ pub const PROFILES: &[MainProfile] = &[
             ("main_rate_mode", "VBR"),
             ("main_bitrate", "1500"),
             ("main_hdr", "OFF"),
+            ("isp_3dnr", "ON"),
         ],
     },
     MainProfile {
@@ -225,6 +226,7 @@ pub const PROFILES: &[MainProfile] = &[
             ("main_rate_mode", "CBR"),
             ("main_bitrate", "4500"),
             ("main_hdr", "OFF"),
+            ("isp_3dnr", "ON"),
         ],
     },
     MainProfile {
@@ -236,17 +238,32 @@ pub const PROFILES: &[MainProfile] = &[
             ("main_rate_mode", "VBR"),
             ("main_bitrate", "800"),
             ("main_hdr", "OFF"),
+            ("isp_3dnr", "ON"),
         ],
     },
     MainProfile {
         name: "HDR 15 fps",
         set: &[
-            ("main_resolution", "1920x1440"),
+            ("main_resolution", "2592x1944"),
             ("main_fps", "15"),
             ("main_codec", "H.265"),
             ("main_rate_mode", "CBR"),
             ("main_bitrate", "6000"),
             ("main_hdr", "ON"),
+            ("isp_3dnr", "OFF"),
+        ],
+    },
+    // No snapshots and no direct capture while it runs (`docs/settings.md`).
+    MainProfile {
+        name: "HDR low noise 10 fps",
+        set: &[
+            ("main_resolution", "2592x1944"),
+            ("main_fps", "10"),
+            ("main_codec", "H.265"),
+            ("main_rate_mode", "CBR"),
+            ("main_bitrate", "6000"),
+            ("main_hdr", "ON"),
+            ("isp_3dnr", "ON"),
         ],
     },
 ];
@@ -258,6 +275,7 @@ pub const PROFILE_NAMES: &[&str] = &[
     "Detail 15 fps CBR",
     "Low bandwidth",
     "HDR 15 fps",
+    "HDR low noise 10 fps",
 ];
 
 const BASE: &[Setting] = &[
@@ -842,8 +860,8 @@ impl Settings {
         self.on("isp_3dnr")
     }
 
-    /// Whether the next start builds the two-frame HDR graph (which has no 3D noise reduction and a main stream of at
-    /// most 1920x1440 at 15 fps, and has its own trial, `crate::denoise`).
+    /// Whether the next start builds the two-frame HDR graph (a main stream of at most 15 fps, with its own trial,
+    /// `crate::denoise`). Together with 3D noise reduction it runs at 10 fps, without snapshots or direct capture.
     pub fn hdr(&self) -> bool {
         self.on("main_hdr")
     }
@@ -1427,8 +1445,14 @@ impl Owner {
 
 impl Owner {
     /// Decides whether this start runs the capture in direct mode (the setting and its own trial marker). Call once,
-    /// before the media thread: like the capture mode, it is global to the daemon.
+    /// after [`Owner::arm_denoise`] and before the media thread: like the capture mode, it is global to the daemon.
     pub fn arm_direct(&self, trial: crate::denoise::Trial) -> crate::denoise::Decision {
+        if self.media.hdr_with_denoise() {
+            // The processor cannot keep up with the sensor line by line with both; the setting stays as it is.
+            eprintln!("direct capture: off while HDR runs with 3D noise reduction");
+            hdal::set_direct(false);
+            return crate::denoise::Decision::Plain;
+        }
         let decision = trial.decide(self.store.settings().direct(), true);
         hdal::set_direct(decision == crate::denoise::Decision::Trial);
         match decision {
@@ -1440,8 +1464,7 @@ impl Owner {
     }
 
     /// Decides whether this start runs the two-frame HDR graph (the setting and its own trial marker) and tells the
-    /// media hand-off. Call once, before [`Owner::arm_denoise`] and the media thread: a graph with HDR has no 3D
-    /// noise reduction, so that is left out while HDR is on trial.
+    /// media hand-off. Call once, before [`Owner::arm_denoise`] and the media thread.
     pub fn arm_hdr(&self, trial: crate::denoise::Trial) -> crate::denoise::Decision {
         let decision = trial.decide(self.store.settings().hdr(), true);
         // The capture mode is global to the daemon: the HDR graph's, or the driver's own.
@@ -1461,7 +1484,7 @@ impl Owner {
     pub fn arm_denoise(&self, trial: crate::denoise::Trial) -> crate::denoise::Decision {
         let s = self.store.settings();
         let full = s.main_stream().dim == MAIN_SIZES[0];
-        let decision = trial.decide(s.denoise() && !self.media.hdr_on_trial(), full);
+        let decision = trial.decide(s.denoise(), full);
         match decision {
             crate::denoise::Decision::Trial => self.media.arm_denoise(trial),
             crate::denoise::Decision::Held => self.media.arm_held_denoise(trial),

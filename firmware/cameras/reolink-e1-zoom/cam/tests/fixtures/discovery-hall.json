@@ -214,7 +214,7 @@
       "topic": "homeassistant/number/cam_hall/af_climb_drop/config"
     },
     {
-      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_profile/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Main stream Main profile\",\"options\":[\"Custom\",\"30 fps VBR\",\"Detail 15 fps CBR\",\"Low bandwidth\",\"HDR 15 fps\"],\"retain\":false,\"state_topic\":\"camera/hall/main_profile/state\",\"unique_id\":\"cam_hall_main_profile\"}",
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_profile/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Main stream Main profile\",\"options\":[\"Custom\",\"30 fps VBR\",\"Detail 15 fps CBR\",\"Low bandwidth\",\"HDR 15 fps\",\"HDR low noise 10 fps\"],\"retain\":false,\"state_topic\":\"camera/hall/main_profile/state\",\"unique_id\":\"cam_hall_main_profile\"}",
       "retain": true,
       "topic": "homeassistant/select/cam_hall/main_profile/config"
     },
@@ -676,7 +676,7 @@
       "topic": "homeassistant/number/cam_hall/af_climb_drop/config"
     },
     {
-      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_profile/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Main stream Main profile\",\"options\":[\"Custom\",\"30 fps VBR\",\"Detail 15 fps CBR\",\"Low bandwidth\",\"HDR 15 fps\"],\"retain\":false,\"state_topic\":\"camera/hall/main_profile/state\",\"unique_id\":\"cam_hall_main_profile\"}",
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_profile/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Main stream Main profile\",\"options\":[\"Custom\",\"30 fps VBR\",\"Detail 15 fps CBR\",\"Low bandwidth\",\"HDR 15 fps\",\"HDR low noise 10 fps\"],\"retain\":false,\"state_topic\":\"camera/hall/main_profile/state\",\"unique_id\":\"cam_hall_main_profile\"}",
       "retain": true,
       "topic": "homeassistant/select/cam_hall/main_profile/config"
     },

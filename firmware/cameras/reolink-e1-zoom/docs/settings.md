@@ -41,7 +41,7 @@ this table identical to the code).
 | `af_watch_drop` | Autofocus watchdog drop | Lens | number | 20…90 % | 60 | live |
 | `af_move_drop` | Autofocus move drop | Lens | number | 50…99 % | 80 | live |
 | `af_climb_drop` | Autofocus climb drop | Lens | number | 1…20 % | 2 | live |
-| `main_profile` | Main profile | Main stream | select | Custom, 30 fps VBR, Detail 15 fps CBR, Low bandwidth, HDR 15 fps | Custom | main path restart (≤ 2 s) |
+| `main_profile` | Main profile | Main stream | select | Custom, 30 fps VBR, Detail 15 fps CBR, Low bandwidth, HDR 15 fps, HDR low noise 10 fps | Custom | main path restart (≤ 2 s) |
 | `main_bitrate` | Main bitrate | Main stream | number | 256…8192 kbps | 6144 | main path restart (≤ 2 s) |
 | `main_resolution` | Main resolution | Main stream | select | 2592x1944, 1920x1440, 1280x960 | 2592x1944 | main path restart (≤ 2 s) |
 | `main_fps` | Main frame rate | Main stream | number | 5…30 fps | 30 | main path restart (≤ 2 s) |
@@ -91,17 +91,19 @@ they are, so changing, say, the adaptive quantisation strength leaves the profil
 makes the select read **Custom**. The select is never stored independently of the settings: it is worked out from them
 at every load and change, and choosing **Custom** itself changes nothing.
 
-| Profile | Size | Frame rate | Codec | Rate control | Bitrate |
-|---|---|---|---|---|---|
-| 30 fps VBR | 2592x1944 | 30 | H.265 | VBR | 1500 kbps |
-| Detail 15 fps CBR | 2592x1944 | 15 | H.265 | CBR | 4500 kbps |
-| Low bandwidth | 1280x960 | 15 | H.265 | VBR | 800 kbps |
-| HDR 15 fps | 1920x1440 | 15 | H.265 | CBR | 6000 kbps, HDR on |
+| Profile | Size | Frame rate | Codec | Rate control | Bitrate | HDR | 3D noise reduction |
+|---|---|---|---|---|---|---|---|
+| 30 fps VBR | 2592x1944 | 30 | H.265 | VBR | 1500 kbps | off | on |
+| Detail 15 fps CBR | 2592x1944 | 15 | H.265 | CBR | 4500 kbps | off | on |
+| Low bandwidth | 1280x960 | 15 | H.265 | VBR | 800 kbps | off | on |
+| HDR 15 fps | 2592x1944 | 15 | H.265 | CBR | 6000 kbps | on | off |
+| HDR low noise 10 fps | 2592x1944 | 10 | H.265 | CBR | 6000 kbps | on | on |
 
 These are starting points: the first is the setting in use on the test camera, the second is the detail knee measured
-below, the third has not been measured, the fourth is the HDR graph as measured (below). The others set `main_hdr`
-off, so choosing one of them leaves HDR. Everything in a profile but `main_hdr` applies at once; `main_hdr` is read when
-the graph is built, so a profile that changes it takes effect at the next start (press Reboot).
+below, the third has not been measured, the last two are the HDR graphs as measured (below). **HDR low noise has no
+snapshots** while it runs; choosing another profile brings them back. Size, rate and codec apply at once; HDR and 3D
+noise reduction are read when the graph is built, so a profile that changes them takes full effect at the next start
+(press Reboot).
 
 ## Direct capture (`main_direct`)
 
@@ -121,11 +123,23 @@ experiment"): more shadow and window detail in a night scene, no crushed blacks.
 | raw format | 10-bit | 12-bit compressed (NRX), a third less memory |
 | memory | one pool of 4 sensor-size blocks | raw 2 x 8.6 MB, main output 3 x 4.2 MB, sub and snapshots 2 x 1.9 MB |
 | main stream | up to 2592x1944 | up to 2592x1944 at 15 fps with direct capture; without it at most 1920x1440, and a larger request runs 1920x1440 |
-| 3D noise reduction | with the full-size main stream | none (the graph is the plain one) |
+| 3D noise reduction | with the full-size main stream | optional, see below |
 
 It is read at the start, on a trial of its own as 3D noise reduction has one (`/mnt/para/cam-hdr.trial`, [`crate::denoise`]):
 a start counts as unproven until both streams have delivered for three minutes, and after two unproven starts the next
-runs without HDR and, once healthy, the one after tries again. HDR on turns 3D noise reduction off for that start.
+runs without HDR and, once healthy, the one after tries again.
+
+**With 3D noise reduction as well** (`isp_3dnr` on too) the video processor cannot keep up with the sensor in direct
+capture, so the graph buffers the raw frames in memory, which leaves almost none: for that start
+
+- direct capture is off (the `main_direct` setting itself is not changed);
+- there are **no snapshots**: a snapshot request is answered with an error;
+- the main stream is the full 2592x1944, at most 10 fps and 6144 kbit/s;
+- the sensor runs at 20 fps instead of 30;
+- the main encoder's output ring holds 1.6 s instead of 3.
+
+All of it comes from the settings at start, so turning either one off and rebooting restores snapshots and direct
+capture.
 
 ## Main codec and first-run size (`main_codec`)
 

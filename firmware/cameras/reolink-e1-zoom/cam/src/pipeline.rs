@@ -269,6 +269,40 @@ fn hdr_pools() -> Vec<MemPool> {
     ]
 }
 
+/// The pools of HDR with 3D noise reduction, which runs without direct capture (the processor cannot keep up with the
+/// sensor line by line, `docs/hardware/direct-mode.md`) and so holds two two-plane raw frames (7.57 and 3.84 MB a
+/// frame) beside the two compressed reference frames and the sub stream. It leaves about 180 kB of the area free, and
+/// only without the snapshot path and with a smaller main encoder ring.
+fn hdr_denoise_pools() -> Vec<MemPool> {
+    [(480_000, 2), (3_850_000, 2), (5_680_000, 2), (7_580_000, 2)]
+        .map(|(blk_size, blk_cnt)| MemPool { blk_size, blk_cnt })
+        .to_vec()
+}
+
+/// What the main stream of HDR with 3D noise reduction can be: the rate the buffers sustain, and a bitrate its
+/// smaller ring is sized for.
+pub const HDR_DENOISE_MAX_FPS: u32 = 10;
+const HDR_DENOISE_MAX_BITRATE: u32 = 6_144_000;
+/// The sensor's rate in that graph. The processor takes only about 20 frames a second there, and the output frame
+/// rates are ratios of the sensor's: at 30 the missed frames came off the top, and 10 fps came out as 6.7.
+const HDR_DENOISE_SENSOR_FPS: u32 = 20;
+/// The main encoder ring of that graph (the driver wants at least 1500 ms).
+const HDR_DENOISE_RING_MS: u32 = 1600;
+
+/// `spec` as HDR with 3D noise reduction can run it.
+fn hdr_denoise_main(spec: EncSpec) -> EncSpec {
+    if spec.fps <= HDR_DENOISE_MAX_FPS && spec.bitrate_bps <= HDR_DENOISE_MAX_BITRATE {
+        return spec;
+    }
+    let main = MainStream::of(&spec);
+    MainStream {
+        fps: main.fps.min(HDR_DENOISE_MAX_FPS),
+        bitrate_bps: main.bitrate_bps.min(HDR_DENOISE_MAX_BITRATE),
+        ..main
+    }
+    .spec()
+}
+
 /// The pools of a graph in direct mode (`docs/hardware/direct-mode.md`), made from those of the normal one. No raw
 /// frames are written, so their pool goes: the biggest one with 3D noise reduction (two 6.4 MB frames) and with HDR
 /// (two 8.6 MB two-plane frames). The capture still asks for a few 14 kB blocks, which get a pool of their own so
@@ -506,11 +540,29 @@ impl Graph {
             streams[0] = *m;
         }
         // The reference frame must be the processor's input size and the main encoder cannot scale, so
-        // only a full-size main stream can have it; anything else runs the plain graph.
-        let denoise = denoise && !hdr && streams[0].dim == cfg.cap.dim;
+        // only a full-size main stream can have it; anything else runs the plain graph. Together with HDR it only
+        // runs without direct capture.
         self.hdr = hdr;
         self.direct = hdal::direct();
-        if hdr {
+        let denoise = denoise && !(hdr && self.direct) && streams[0].dim == cfg.cap.dim;
+        let both = hdr && denoise;
+        hdal::set_encoder_ring_ms(if both {
+            HDR_DENOISE_RING_MS
+        } else {
+            hdal::ENCODER_RING_DEFAULT_MS
+        });
+        if both {
+            let capped = hdr_denoise_main(streams[0]);
+            if capped != streams[0] {
+                eprintln!(
+                    "main stream: HDR with 3D noise reduction runs at most {HDR_DENOISE_MAX_FPS} fps and {} kbit/s; running {} fps {} kbit/s",
+                    HDR_DENOISE_MAX_BITRATE / 1000,
+                    capped.fps,
+                    capped.bitrate_bps / 1000
+                );
+                streams[0] = capped;
+            }
+        } else if hdr {
             let capped = hdr_graph_main(streams[0], self.direct);
             if capped != streams[0] {
                 eprintln!(
@@ -533,7 +585,10 @@ impl Graph {
             }
         }
         let single = [cfg.cap.pool];
-        let pools: &[MemPool] = if hdr {
+        let both_pools = hdr_denoise_pools();
+        let pools: &[MemPool] = if both {
+            &both_pools
+        } else if hdr {
             &cfg.hdr_pools
         } else if denoise {
             &cfg.denoise_pools
@@ -565,17 +620,22 @@ impl Graph {
         step!(hw.videocap_set_sensor(ctrl, &cfg.cap.sensor));
         let io = step!(hw.videocap_open_io());
         self.cap_io = Some(io);
-        step!(hw.videocap_set_in(io, cfg.cap.dim, cfg.cap.fps));
+        let sensor_fps = if both {
+            HDR_DENOISE_SENSOR_FPS
+        } else {
+            cfg.cap.fps
+        };
+        step!(hw.videocap_set_in(io, cfg.cap.dim, sensor_fps));
         step!(hw.videocap_set_out(io, cfg.cap.dim, 0));
 
         let pctrl = step!(hw.videoproc_open_ctrl());
         self.proc_ctrl = Some(pctrl);
         if denoise {
-            streams[0].src_fps = Some(cfg.cap.fps);
+            streams[0].src_fps = Some(sensor_fps);
         }
         self.denoise = denoise;
         self.cap_dim = cfg.cap.dim;
-        self.cap_fps = cfg.cap.fps;
+        self.cap_fps = sensor_fps;
         step!(hw.videoproc_set_dev_config(pctrl, cfg.cap.dim, denoise));
         for i in 0..streams.len() {
             let s = streams[i];
@@ -605,7 +665,11 @@ impl Graph {
             if !keep_going() {
                 return Ok(false);
             }
-            match hw.videoenc_configure(e, &s, &cfg.envelopes[i]) {
+            let mut envelope = cfg.envelopes[i];
+            if i == 0 && both {
+                envelope.bitrate_bps = HDR_DENOISE_MAX_BITRATE;
+            }
+            match hw.videoenc_configure(e, &s, &envelope) {
                 Err(err) if i == 0 && !denoise && streams[0] != cfg.streams[0] => {
                     self.main_refused = Some(err);
                     streams[0] = cfg.streams[0];
@@ -623,8 +687,12 @@ impl Graph {
             step!(hw.bind_proc_enc(i, i));
             self.enc_bound.push(i);
         }
-        // A snapshot path the driver refuses costs snapshots, never video.
-        if let Some(dim) = cfg.snapshot {
+        // A snapshot path the driver refuses costs snapshots, never video. HDR with noise reduction has no memory
+        // for one.
+        if both {
+            eprintln!("snapshot: off while HDR runs with 3D noise reduction");
+        }
+        if let Some(dim) = cfg.snapshot.filter(|_| !both) {
             if !keep_going() {
                 return Ok(false);
             }
@@ -1104,11 +1172,15 @@ where
                 .filter(|m| *m != cfg.streams[0])
                 .map(|_| (start, cfg.streams[0], true));
             // The snapshot encoder is polled on its own: whatever goes wrong with it costs snapshots only.
-            let mut jpeg = match g.start_jpeg(hw) {
-                Ok(e) => Some(e),
-                Err(e) => {
-                    eprintln!("snapshot: path did not start: {e}");
-                    None
+            let mut jpeg = if g.hdr && g.denoise {
+                None
+            } else {
+                match g.start_jpeg(hw) {
+                    Ok(e) => Some(e),
+                    Err(e) => {
+                        eprintln!("snapshot: path did not start: {e}");
+                        None
+                    }
                 }
             };
             let mut snapshot_until: Option<u64> = None;
@@ -1225,7 +1297,9 @@ where
                     }
                     if let Some(want) = request.main {
                         // The plain graph runs a capped frame rate; the persisted wish stays as the user set it.
-                        let spec = if g.denoise {
+                        let spec = if g.hdr && g.denoise {
+                            hdr_denoise_main(want.spec())
+                        } else if g.denoise {
                             want.spec()
                         } else if g.hdr {
                             hdr_graph_main(want.spec(), g.direct)

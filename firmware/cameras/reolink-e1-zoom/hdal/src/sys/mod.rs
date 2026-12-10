@@ -899,7 +899,11 @@ impl EncBackend for Sys {
     fn videoproc_enable_3dnr(&mut self, ctrl: PathId, ref_out: PathId) -> Result<(), Error> {
         self.forward(Step::VideoprocEnable3dnr)?;
         let mut ctl = h::HD_VIDEOPROC_CTRL {
-            func: h::HD_VIDEOPROC_FUNC_AF | FUNC_3DNR | FUNC_STOCK_COMPANIONS,
+            // This replaces the control functions set with the device config, so HDR has to be named again.
+            func: h::HD_VIDEOPROC_FUNC_AF
+                | FUNC_3DNR
+                | FUNC_STOCK_COMPANIONS
+                | if shdr_requested() { PROC_FUNC_SHDR } else { 0 },
             ref_path_3dnr: ref_out.0 as _,
         };
         // SAFETY: `ctl` is a `HD_VIDEOPROC_CTRL`, the struct this param id takes.
@@ -1005,7 +1009,7 @@ impl EncBackend for Sys {
         pc.max_mem.max_dim.w = envelope.dim.w.max(spec.dim.w);
         pc.max_mem.max_dim.h = envelope.dim.h.max(spec.dim.h);
         pc.max_mem.bitrate = envelope.bitrate_bps.max(spec.bitrate_bps);
-        pc.max_mem.enc_buf_ms = 3000;
+        pc.max_mem.enc_buf_ms = crate::encoder_ring_ms();
         pc.max_mem.svc_layer = h::HD_SVC_DISABLE;
         pc.isp_id = NO_ID;
         // SAFETY: `pc` is a `HD_VIDEOENC_PATH_CONFIG`, the struct this param id takes.

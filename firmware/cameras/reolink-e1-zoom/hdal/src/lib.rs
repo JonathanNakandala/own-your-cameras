@@ -62,6 +62,23 @@ pub fn direct() -> bool {
     DIRECT.load(std::sync::atomic::Ordering::Acquire)
 }
 
+static ENCODER_RING_MS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(ENCODER_RING_DEFAULT_MS);
+
+/// How much video an encoder's output ring holds, in milliseconds.
+pub const ENCODER_RING_DEFAULT_MS: u32 = 3000;
+
+/// Sets the ring length of encoders configured from now on, for a graph that is short of memory. The driver refuses
+/// less than 1500.
+pub fn set_encoder_ring_ms(ms: u32) {
+    ENCODER_RING_MS.store(ms, std::sync::atomic::Ordering::Release);
+}
+
+/// What [`set_encoder_ring_ms`] set.
+pub fn encoder_ring_ms() -> u32 {
+    ENCODER_RING_MS.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// An HDAL path id returned by `hd_*_open`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PathId(pub u32);

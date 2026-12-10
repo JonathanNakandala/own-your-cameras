@@ -25,8 +25,6 @@ struct State {
     rebuilt: bool,
     /// A live change of direct capture the media thread has not taken yet.
     direct: Option<bool>,
-    /// This start builds the HDR graph on trial.
-    hdr_on_trial: bool,
     /// Raised by the main hub when a viewer subscribes (see `Hub::on_subscribe_wants_key`).
     key_wanted: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -100,13 +98,12 @@ impl Handoff {
         self.state().trials.push((trial, held));
     }
 
-    /// This start builds the two-frame HDR graph; `trial` is cleared once it proves healthy. Not combined with 3D
-    /// noise reduction: the graph is the plain one.
+    /// This start builds the two-frame HDR graph; `trial` is cleared once it proves healthy. Without 3D noise
+    /// reduction unless [`Handoff::arm_denoise`] follows.
     pub fn arm_hdr(&self, trial: crate::denoise::Trial) {
         let mut s = self.state();
         s.initial.hdr = Some(true);
         s.initial.denoise = Some(false);
-        s.hdr_on_trial = true;
         s.trials.push((trial, false));
     }
 
@@ -118,9 +115,10 @@ impl Handoff {
         s.trials.push((trial, true));
     }
 
-    /// Whether this start runs HDR on trial (3D noise reduction is then off).
-    pub fn hdr_on_trial(&self) -> bool {
-        self.state().hdr_on_trial
+    /// Whether this start runs HDR and 3D noise reduction together.
+    pub fn hdr_with_denoise(&self) -> bool {
+        let s = self.state();
+        s.initial.hdr == Some(true) && s.initial.denoise == Some(true)
     }
 
     /// This start holds 3D noise reduction back after failed trials; once the plain graph has proven healthy
@@ -281,12 +279,12 @@ mod tests {
     }
 
     #[test]
-    fn hdr_on_trial_builds_the_plain_graph_and_both_markers_clear_when_proven() {
+    fn hdr_alone_has_no_noise_reduction_and_both_markers_clear_when_proven() {
         let h = Handoff::new(MediaTuning::default());
         let (hdr, dn) = (marker("a", true), marker("a", false));
         assert_eq!(hdr.decide(true, true), crate::denoise::Decision::Trial);
         h.arm_hdr(hdr.clone());
-        assert!(h.hdr_on_trial());
+        assert!(!h.hdr_with_denoise());
         let initial = (&h).initial();
         assert_eq!((initial.hdr, initial.denoise), (Some(true), Some(false)));
         // A held 3D noise reduction proves itself in the same window.
@@ -294,6 +292,15 @@ mod tests {
         h.arm_held_denoise(dn.clone());
         (&h).denoise_proven();
         assert!(!hdr.path().exists());
+    }
+
+    #[test]
+    fn hdr_and_noise_reduction_together_are_known_before_the_graph_is_built() {
+        let h = Handoff::new(MediaTuning::default());
+        let (hdr, dn) = (marker("both", true), marker("both", false));
+        h.arm_hdr(hdr);
+        h.arm_denoise(dn);
+        assert!(h.hdr_with_denoise());
     }
 
     #[test]
@@ -305,7 +312,7 @@ mod tests {
         }
         assert_eq!(hdr.decide(true, true), crate::denoise::Decision::Held);
         h.arm_held_hdr(hdr.clone());
-        assert!(!h.hdr_on_trial());
+        assert!(!h.hdr_with_denoise());
         assert_eq!((&h).initial().hdr, Some(false));
         (&h).denoise_proven();
         assert_eq!(hdr.decide(true, true), crate::denoise::Decision::Trial);

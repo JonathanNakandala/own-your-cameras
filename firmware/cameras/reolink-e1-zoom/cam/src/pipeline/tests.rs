@@ -1715,3 +1715,20 @@ fn direct_mode_drops_the_raw_pool_and_adds_one_for_the_small_blocks() {
         [(16_384, 4), (480_000, 3), (1_900_000, 2), (7_558_272, 3)]
     );
 }
+
+#[test]
+fn hdr_with_noise_reduction_caps_the_frame_rate_and_the_bitrate_only() {
+    let asked = MainStream {
+        fps: 30,
+        bitrate_bps: 8_192_000,
+        dim: MAIN_SIZES[0],
+        ..MainStream::of(&PipelineConfig::e1_zoom().streams[0])
+    }
+    .spec();
+    let runs = hdr_denoise_main(asked);
+    assert_eq!(
+        (runs.dim, runs.fps, runs.bitrate_bps),
+        (MAIN_SIZES[0], 10, 6_144_000)
+    );
+    assert_eq!(hdr_denoise_main(runs), runs);
+}

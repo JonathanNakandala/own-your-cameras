@@ -68,17 +68,21 @@ buffer request, 5.4 MB of graphics memory free, clean exit (a run of about a min
 driver puts the front end's own limit at 12.9 us at this width, which leaves nothing for the reference traffic. The
 same with every companion function of noise reduction (WDR and the rest) left off.
 
-**Possible with direct capture off, as an experiment that is not in the code**, at 2592x1944:
+**Possible with direct capture off**, and built in: with `main_hdr` and `isp_3dnr` both on, the graph at start is, at
+2592x1944:
 
-- 10 fps instead of 15 (the capture failed to get a raw buffer 485 times in about a minute: only two fit);
+- raw frames buffered in memory, with pools of 480 000 x 2, 3 850 000 x 2, 5 680 000 x 2 and 7 580 000 x 2 bytes;
+- the sensor at 20 fps and the main stream at most 10. With the sensor left at 30, only about 20 frames a second got
+  a raw buffer (only two fit) and the encoder's 10-in-30 came out as 6.7 fps;
 - no snapshot stream, whose encoder and buffers had to go;
 - a smaller main encoder ring (1.6 s at 6 Mbit/s instead of 3 s at 8.2; the driver wants at least 1.5 s);
-- about 180 kB of graphics memory left; picture sharp, no overflow, clean exit.
+- the SHDR function named again in the control write that enables noise reduction (`videoproc_enable_3dnr` replaces
+  the functions, which would switch HDR off).
 
-It took: pools of 480 000 x 2, 3 850 000 x 2, 5 680 000 x 2 and 7 580 000 x 2 bytes; naming the SHDR function again
-in the control write that enables noise reduction (`videoproc_enable_3dnr` replaces the functions, which would switch
-HDR off); and letting `main_hdr` and `isp_3dnr` both take effect. Not measured: whether the picture is less noisy
-than HDR alone, and anything longer than a minute.
+Measured over 15 s: 151 frames (10 fps) at 6.2 Mbit/s, no failed buffers, about 150 kB of graphics memory left,
+picture sharp, no overflow, clean exit. The next starts with plain HDR (15 fps) and 30 fps came up with direct capture
+and snapshots again. Not measured: whether the picture is less noisy than HDR alone, and anything longer than a
+minute or two.
 
 ## One-hour run
 
