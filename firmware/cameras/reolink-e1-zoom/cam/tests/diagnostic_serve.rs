@@ -19,6 +19,7 @@ fn diagnostic_reports_service_and_media_cleanup_errors_after_joining() {
         retunes: Vec::new(),
         goto: Vec::new(),
         sensor: None,
+        hdr: Vec::new(),
         sets: Vec::new(),
     };
     let trace = Arc::new(Mutex::new(Vec::new()));

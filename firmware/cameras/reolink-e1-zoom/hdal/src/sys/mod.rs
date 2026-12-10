@@ -307,7 +307,8 @@ impl Backend for Sys {
         let mut cfg = h::HD_VIDEOCAP_DRV_CONFIG::default();
         if shdr_requested() {
             // HD_VIDEOCAP_SHDR_MAP(HD_VIDEOCAP_HDR_SENSOR1, HD_VIDEOCAP_0 | HD_VIDEOCAP_1)
-            cfg.sen_cfg.shdr_map = (0 << 16) | 0b11;
+            // Sensor 0 (bits 16 and up), capture devices 0 and 1 (bits 0 and 1).
+            cfg.sen_cfg.shdr_map = 0b11;
         }
         let dev = &mut cfg.sen_cfg.sen_dev;
         dev.driver_name = driver_name(&sensor.driver_name);
