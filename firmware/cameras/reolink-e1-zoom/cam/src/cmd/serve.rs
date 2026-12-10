@@ -326,6 +326,8 @@ pub const DIAGNOSTIC_PRESETS: &str = "/mnt/tmp/cam-presets.toml";
 pub const DIAGNOSTIC_TRIAL: &str = "/mnt/tmp/cam-3dnr.trial";
 /// The same for the HDR graph's trial.
 pub const DIAGNOSTIC_HDR_TRIAL: &str = "/mnt/tmp/cam-hdr.trial";
+/// And for direct capture's.
+pub const DIAGNOSTIC_DIRECT_TRIAL: &str = "/mnt/tmp/cam-direct.trial";
 
 /// Actual diagnostic orchestration, injected only at the camera hardware boundary.
 /// Caller retains diagnostic ownership until this returns; all workers join before HDAL teardown.
@@ -419,6 +421,7 @@ pub fn diagnostic_with<
         // As production: `main_hdr` in the run's settings (`/mnt/tmp/cam-settings.toml`) builds the HDR graph.
         o.arm_hdr(crate::denoise::Trial::hdr(DIAGNOSTIC_HDR_TRIAL));
         o.arm_denoise(crate::denoise::Trial::new(DIAGNOSTIC_TRIAL));
+        o.arm_direct(crate::denoise::Trial::direct(DIAGNOSTIC_DIRECT_TRIAL));
     }
     let media_tuning = owner
         .as_ref()
@@ -432,11 +435,6 @@ pub fn diagnostic_with<
             PipelineConfig::e1_zoom().with_sub(codec, mode)
         });
     let mut media_config = media_config;
-    // Experiment: `CAM_DIAG_DIRECT=1` runs the capture in direct mode.
-    if std::env::var_os("CAM_DIAG_DIRECT").is_some() {
-        hdal::set_direct(true);
-        eprintln!("diagnostic: direct mode");
-    }
     // Experiment: `CAM_DIAG_DIRECT_FLIP=SECONDS` turns direct mode on and off at that interval, rebuilding the graph
     // each time (needs `CAM_HDAL_REINIT`), to compare the two on one view.
     if let Some(every) = std::env::var("CAM_DIAG_DIRECT_FLIP")
@@ -444,12 +442,14 @@ pub fn diagnostic_with<
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|s| *s > 0)
     {
+        let media = Arc::clone(&media_tuning);
+        let mut on = hdal::direct();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(every));
-                let on = !hdal::direct();
+                on = !on;
                 eprintln!("diagnostic: direct mode {}", if on { "on" } else { "off" });
-                hdal::set_direct(on);
+                media.request_direct(on);
             }
         });
     }

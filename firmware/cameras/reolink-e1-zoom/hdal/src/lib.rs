@@ -50,7 +50,7 @@ pub(crate) fn sensor_override() -> Option<SensorOverride> {
 
 static DIRECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Experiment only (`cam serve --diagnostic` with `CAM_DIAG_DIRECT`): direct mode, where the capture engine streams into
+/// Direct mode (the daemon's `main_direct` setting), where the capture engine streams into
 /// the video processor line by line instead of writing raw frames to memory. Set before the graph is built. The driver
 /// wants the processor stopped before the capture.
 pub fn set_direct(on: bool) {

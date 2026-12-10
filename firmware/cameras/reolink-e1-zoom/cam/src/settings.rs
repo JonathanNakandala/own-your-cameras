@@ -633,6 +633,7 @@ const BASE: &[Setting] = &[
     ),
     switch("isp_3dnr", "3D noise reduction", Group::Startup, true),
     switch("main_hdr", "HDR", Group::Startup, false),
+    switch("main_direct", "Direct capture", Group::Startup, true),
     select("sub_codec", "Sub codec", Group::Startup, MAIN_CODECS, 0),
     select(
         "sub_rate_mode",
@@ -845,6 +846,12 @@ impl Settings {
     /// most 1920x1440 at 15 fps, and has its own trial, `crate::denoise`).
     pub fn hdr(&self) -> bool {
         self.on("main_hdr")
+    }
+
+    /// Whether the next start runs the capture in direct mode: the sensor's lines go straight into the video
+    /// processor, so no raw frames take up memory (`docs/hardware/direct-mode.md`). It has its own trial.
+    pub fn direct(&self) -> bool {
+        self.on("main_direct")
     }
 
     /// The sub stream's codec and rate control, read at start only (its size and frame rate stay stock's).
@@ -1419,6 +1426,19 @@ impl Owner {
 }
 
 impl Owner {
+    /// Decides whether this start runs the capture in direct mode (the setting and its own trial marker). Call once,
+    /// before the media thread: like the capture mode, it is global to the daemon.
+    pub fn arm_direct(&self, trial: crate::denoise::Trial) -> crate::denoise::Decision {
+        let decision = trial.decide(self.store.settings().direct(), true);
+        hdal::set_direct(decision == crate::denoise::Decision::Trial);
+        match decision {
+            crate::denoise::Decision::Trial => self.media.arm_trial(trial, false),
+            crate::denoise::Decision::Held => self.media.arm_trial(trial, true),
+            crate::denoise::Decision::Plain => {}
+        }
+        decision
+    }
+
     /// Decides whether this start runs the two-frame HDR graph (the setting and its own trial marker) and tells the
     /// media hand-off. Call once, before [`Owner::arm_denoise`] and the media thread: a graph with HDR has no 3D
     /// noise reduction, so that is left out while HDR is on trial.

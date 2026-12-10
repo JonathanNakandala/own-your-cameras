@@ -180,6 +180,15 @@ pub trait Tuner {
     /// A live switch built a new graph and it streams: the ISP started over, so its owner applies the picture
     /// settings (orientation first of all) again.
     fn graph_rebuilt(&mut self) {}
+    /// A wish to run with (`true`) or without direct capture, once; only the diagnostic changes it while running.
+    fn direct_wanted(&mut self) -> Option<bool> {
+        None
+    }
+    /// Whether this start has a feature on trial, to be told through [`Tuner::denoise_proven`] once the streams have
+    /// delivered long enough.
+    fn on_trial(&mut self) -> bool {
+        false
+    }
     /// A viewer joined the main stream and waits for a key frame. Read (and cleared) only while the main stream
     /// uses gradual decoder refresh, whose key frames are rare.
     fn key_frame_wanted(&mut self) -> bool {
@@ -1090,8 +1099,11 @@ where
             let mut snapshot_until: Option<u64> = None;
             // A graph with 3D noise reduction is on trial until both streams have delivered for a while; a start that
             // holds the feature back proves itself the same way.
-            let mut trial = (g.denoise || initial.denoise == Some(false) || initial.hdr.is_some())
-                .then_some(start);
+            let mut trial = (g.denoise
+                || initial.denoise == Some(false)
+                || initial.hdr.is_some()
+                || tuner.on_trial())
+            .then_some(start);
             let mut last_key_request: Option<u64> = None;
             let mut rebuild: Option<u64> = None;
             while keep_going() {
@@ -1175,7 +1187,8 @@ where
                     g.force_main_key(hw)?;
                 }
                 // The diagnostic flipped direct mode: the same live rebuild as an HDR change.
-                if hdal::direct() != g.direct {
+                if let Some(on) = tuner.direct_wanted().filter(|on| *on != g.direct) {
+                    hdal::set_direct(on);
                     initial.main = g.main.map(|m| MainStream::of(&m));
                     initial.audio = Some(tuning);
                     initial.hdr = Some(g.hdr);

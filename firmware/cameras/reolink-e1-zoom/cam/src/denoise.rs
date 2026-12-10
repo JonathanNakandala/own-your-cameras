@@ -26,13 +26,15 @@ use std::path::{Path, PathBuf};
 pub const MARKER: &str = "/mnt/para/cam-3dnr.trial";
 /// The marker of the HDR graph's trial.
 pub const HDR_MARKER: &str = "/mnt/para/cam-hdr.trial";
+/// The marker of direct capture's trial.
+pub const DIRECT_MARKER: &str = "/mnt/para/cam-direct.trial";
 /// Starts in a row that may fail to prove healthy before the feature is held back for one start.
 pub const MAX_UNPROVEN: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trial {
     path: PathBuf,
-    /// What the trial is of, for the log: "3D noise reduction" or "HDR".
+    /// What the trial is of, for the log: "3D noise reduction", "HDR" or "direct capture".
     what: &'static str,
 }
 
@@ -61,6 +63,14 @@ impl Trial {
         Self {
             path: path.into(),
             what: "HDR",
+        }
+    }
+
+    /// The same trial for direct capture, with its own marker ([`DIRECT_MARKER`]).
+    pub fn direct(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            what: "direct capture",
         }
     }
 

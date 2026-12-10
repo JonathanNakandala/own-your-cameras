@@ -23,6 +23,8 @@ struct State {
     trials: Vec<(crate::denoise::Trial, bool)>,
     /// A new graph streams and the ISP's owner has not applied the picture settings to it yet.
     rebuilt: bool,
+    /// A live change of direct capture the media thread has not taken yet.
+    direct: Option<bool>,
     /// This start builds the HDR graph on trial.
     hdr_on_trial: bool,
     /// Raised by the main hub when a viewer subscribes (see `Hub::on_subscribe_wants_key`).
@@ -92,6 +94,12 @@ impl Handoff {
         s.trials.push((trial, false));
     }
 
+    /// A trial that changes nothing in what the graph is asked for (direct capture): cleared once the stream proves
+    /// healthy or, when this start holds the feature back (`held`), lets the next one try again.
+    pub fn arm_trial(&self, trial: crate::denoise::Trial, held: bool) {
+        self.state().trials.push((trial, held));
+    }
+
     /// This start builds the two-frame HDR graph; `trial` is cleared once it proves healthy. Not combined with 3D
     /// noise reduction: the graph is the plain one.
     pub fn arm_hdr(&self, trial: crate::denoise::Trial) {
@@ -131,6 +139,11 @@ impl Handoff {
     /// thread tears the graph down and builds it again.
     pub fn request_hdr(&self, on: bool) {
         self.state().pending.hdr = Some(on);
+    }
+
+    /// A live switch of direct capture (experiment: `CAM_DIAG_DIRECT_FLIP`): the graph is rebuilt, as for HDR.
+    pub fn request_direct(&self, on: bool) {
+        self.state().direct = Some(on);
     }
 
     /// Whether a new graph started since the last call (see [`Tuner::graph_rebuilt`]).
@@ -184,6 +197,14 @@ impl Tuner for &Handoff {
 
     fn initial(&mut self) -> MediaTuning {
         self.state().initial
+    }
+
+    fn direct_wanted(&mut self) -> Option<bool> {
+        self.state().direct.take()
+    }
+
+    fn on_trial(&mut self) -> bool {
+        !self.state().trials.is_empty()
     }
 
     fn graph_rebuilt(&mut self) {

@@ -1,8 +1,8 @@
 # Direct mode: the capture feeds the video processor without raw frames in memory
 
 Normally the capture engine writes each raw frame to memory and the video processor reads it back. In direct mode the
-sensor's lines go straight into the processor. Tried on the camera in December 2026 as an experiment:
-`CAM_DIAG_DIRECT=1 cam serve --diagnostic ...`. Production does not use it.
+sensor's lines go straight into the processor. It is the default (`main_direct`, [settings.md](../settings.md)), after
+the measurements below on the camera in December 2026.
 
 ## What it takes
 

@@ -67,6 +67,7 @@ this table identical to the code).
 | `main_deblock_beta` | Main deblocking beta | Main stream | number | -12…12 | 0 | main path restart (≤ 2 s) |
 | `isp_3dnr` | 3D noise reduction | Picture | switch | ON/OFF | ON | after reboot |
 | `main_hdr` | HDR | Picture | switch | ON/OFF | OFF | after reboot |
+| `main_direct` | Direct capture | Picture | switch | ON/OFF | ON | after reboot |
 | `sub_codec` | Sub codec | Picture | select | H.264, H.265 | H.264 | after reboot |
 | `sub_rate_mode` | Sub rate control | Picture | select | CBR, VBR | CBR | after reboot |
 | `isp_brightness` | Brightness | Picture | number | 0…200 | stock `0_isp.cfg` `brightness` (else 100) | live, with readback |
@@ -101,6 +102,13 @@ These are starting points: the first is the setting in use on the test camera, t
 below, the third has not been measured, the fourth is the HDR graph as measured (below). The others set `main_hdr`
 off, so choosing one of them leaves HDR. Everything in a profile but `main_hdr` applies at once; `main_hdr` is read when
 the graph is built, so a profile that changes it takes effect at the next start (press Reboot).
+
+## Direct capture (`main_direct`)
+
+The sensor's lines go straight into the video processor instead of through two raw frames in memory
+(`docs/hardware/direct-mode.md`): the same picture, with about 13 MB of video memory free. On by default. Like HDR and
+3D noise reduction it has a trial: a start with it is counted in `/mnt/para/cam-direct.trial` until both streams have
+delivered for three minutes, and after two starts that never got there the next one runs without it.
 
 ## HDR (`main_hdr`)
 
