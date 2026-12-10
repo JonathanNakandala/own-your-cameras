@@ -113,6 +113,7 @@ fn main_is_the_full_4_3_frame_and_sub_keeps_the_vendor_settings() {
             src_fps: None,
             gdr: None,
             slice_rows: None,
+            tuning: hdal::enc::Tuning::default(),
         }
     );
     // The diagnostic dump builds no snapshot path.
@@ -471,6 +472,7 @@ struct Script {
     snapshots: Vec<Result<Vec<u8>, String>>,
     /// How often the graph reported its 3D noise reduction trial as proven.
     proven: u32,
+    on_trial: bool,
     /// Polls at which a viewer joins (the hub raises its key-frame flag), and the flag itself.
     viewer_joins_at: Vec<usize>,
     key_flag: bool,
@@ -486,6 +488,7 @@ impl Script {
             snapshot_at: Vec::new(),
             snapshots: Vec::new(),
             proven: 0,
+            on_trial: false,
             viewer_joins_at: Vec::new(),
             key_flag: false,
         }
@@ -521,7 +524,10 @@ impl Tuner for Script {
         self.snapshot_at.remove(0);
         self.snapshots.push(result);
     }
-    fn denoise_proven(&mut self) {
+    fn on_trial(&mut self) -> bool {
+        self.on_trial
+    }
+    fn proven(&mut self) {
         self.proven += 1;
     }
     fn key_frame_wanted(&mut self) -> bool {
@@ -699,6 +705,7 @@ fn small() -> MainStream {
         fps: 10,
         gdr: false,
         slices: false,
+        tuning: hdal::enc::Tuning::default(),
     }
 }
 
@@ -824,6 +831,7 @@ fn a_persisted_main_stream_the_driver_refuses_falls_back_to_stock_at_build() {
         fps: 30,
         gdr: false,
         slices: false,
+        tuning: hdal::enc::Tuning::default(),
     });
     run_tuned(&mut hw, &mut tuner, 5).expect("boot never fails on a setting");
     let stock = PipelineConfig::e1_zoom().streams[0];
@@ -875,14 +883,16 @@ fn a_capture_that_cannot_restart_at_all_is_a_media_error_without_a_second_stop()
     assert_eq!(hw.calls.last(), Some(&"common_uninit"));
 }
 
+/// A 30 fps stream the plain graph does not cap (it is no wider than 1280), for the stall guard.
 fn fast_main() -> MainStream {
     MainStream {
         codec: hdal::enc::Codec::H264,
-        dim: hdal::Dim { w: 2592, h: 1944 },
+        dim: hdal::Dim { w: 1280, h: 960 },
         bitrate_bps: 4_096_000,
         fps: 30,
         gdr: false,
         slices: false,
+        tuning: hdal::enc::Tuning::default(),
     }
 }
 
@@ -925,8 +935,74 @@ fn a_persisted_main_stream_that_starves_the_sub_stream_reverts_to_stock_at_start
     let stock = MainStream::of(&PipelineConfig::e1_zoom().streams[0]);
     assert!(matches!(
         tuner.reports.last(),
-        Some(Tuned::Main { applied, refused: Some(_), .. }) if *applied == stock
+        Some(Tuned::Main { applied, refused: Some(_), at_start: true, .. }) if *applied == stock
     ));
+}
+
+fn wide_fast_main() -> MainStream {
+    MainStream {
+        dim: hdal::Dim { w: 2592, h: 1944 },
+        ..fast_main()
+    }
+}
+
+#[test]
+fn the_plain_graph_starts_a_wide_main_stream_at_15_fps_and_reports_no_refusal() {
+    let mut hw = Fake::default();
+    hw.starve_sub_above_fps = Some(15);
+    let mut tuner = Script::new(vec![]);
+    tuner.initial.main = Some(wide_fast_main());
+    run_tuned(&mut hw, &mut tuner, 1500).unwrap();
+    let (_, main) = hw.enc_specs.iter().rfind(|(i, _)| *i == 0).unwrap();
+    assert_eq!((main.dim.w, main.fps, main.gop), (2592, 15, 15));
+    assert!(
+        tuner
+            .reports
+            .iter()
+            .all(|r| matches!(r, Tuned::Main { refused: None, .. } | Tuned::Audio { .. })),
+        "{:?}",
+        tuner.reports
+    );
+}
+
+#[test]
+fn the_plain_graph_caps_a_live_change_and_reports_what_runs() {
+    let mut hw = Fake::default();
+    hw.starve_sub_above_fps = Some(15);
+    let mut tuner = Script::new(vec![(
+        100,
+        MediaTuning {
+            main: Some(wide_fast_main()),
+            ..Default::default()
+        },
+    )]);
+    run_tuned(&mut hw, &mut tuner, 1500).unwrap();
+    assert!(matches!(
+        tuner.reports.last(),
+        Some(Tuned::Main { applied, refused: None, at_start: false, .. })
+            if applied.fps == PLAIN_MAX_FPS && applied.dim.w == 2592
+    ));
+}
+
+#[test]
+fn with_3d_noise_reduction_a_wide_main_stream_keeps_30_fps() {
+    let mut hw = Fake::default();
+    let mut tuner = denoising(full_main(30));
+    run_tuned(&mut hw, &mut tuner, 30).expect("runs");
+    let (_, main) = hw.enc_specs.iter().find(|(i, _)| *i == 0).unwrap();
+    assert_eq!(main.fps, 30);
+}
+
+#[test]
+fn a_held_back_start_runs_plain_and_still_reports_when_it_has_proven_itself() {
+    let mut hw = Fake::default();
+    let mut tuner = Script::new(vec![]);
+    tuner.initial.main = Some(full_main(15));
+    // Something is held back: the tuner took it out of the wish and waits to hear that this graph works.
+    tuner.on_trial = true;
+    run_tuned(&mut hw, &mut tuner, 18_500).expect("runs");
+    assert_eq!(count(&hw, "videoproc_set_ref_out"), 0, "the plain graph");
+    assert_eq!(tuner.proven, 1);
 }
 
 #[test]
@@ -947,7 +1023,7 @@ fn a_sustainable_main_change_survives_probation() {
     run_tuned(&mut hw, &mut tuner, 2500).unwrap();
     assert!(matches!(
         tuner.reports.last(),
-        Some(Tuned::Main { applied, refused: None, .. }) if applied.fps == 15 && applied.dim.w == 2592
+        Some(Tuned::Main { applied, refused: None, .. }) if applied.fps == 15 && applied.dim.w == 1280
     ));
 }
 
@@ -1015,16 +1091,30 @@ fn a_failing_jpeg_encoder_turns_snapshots_off_and_video_runs_on() {
 }
 
 fn full_main(fps: u32) -> MainStream {
-    MainStream { fps, ..fast_main() }
+    MainStream {
+        fps,
+        ..wide_fast_main()
+    }
 }
 
 /// A tuner that builds the graph with 3D noise reduction and the given main stream.
 fn denoising(main: MainStream) -> Script {
     let mut tuner = Script::new(vec![]);
     tuner.initial.main = Some(main);
-    tuner.initial.denoise = Some(true);
+    tuner.initial.graph = Some(DENOISE);
     tuner
 }
+
+const DENOISE: GraphWish = GraphWish {
+    hdr: false,
+    denoise: true,
+    direct: false,
+};
+const HDR: GraphWish = GraphWish {
+    hdr: true,
+    denoise: false,
+    direct: false,
+};
 
 #[test]
 fn denoise_makes_the_main_output_the_compressed_reference_that_the_main_encoder_reads() {
@@ -1089,29 +1179,78 @@ fn a_setting_that_is_off_builds_the_plain_graph() {
 }
 
 #[test]
-fn a_resolution_change_is_refused_with_denoise_and_nothing_stops() {
+fn with_denoise_a_smaller_main_stream_rebuilds_without_it_and_full_size_brings_it_back() {
     let mut hw = Fake::default();
     let mut tuner = denoising(full_main(15));
+    let main = |m| MediaTuning {
+        main: Some(m),
+        ..Default::default()
+    };
+    tuner.requests = vec![(20, main(small())), (60, main(full_main(15)))];
+    let frames = run_tuned(&mut hw, &mut tuner, 400).expect("runs");
+    assert_eq!(count(&hw, "common_init"), 3, "built three times");
+    assert_eq!(count(&hw, "videoproc_set_ref_out"), 2, "first and last");
+    assert_eq!(count(&hw, "videoenc_retune"), 0);
+    let ran: Vec<_> = tuner
+        .reports
+        .iter()
+        .filter_map(|r| match r {
+            Tuned::Main {
+                applied, refused, ..
+            } => Some((applied.dim.w, refused.is_some())),
+            Tuned::Audio { .. } => None,
+        })
+        .collect();
+    assert_eq!(ran, [(2592, false), (small().dim.w, false), (2592, false)]);
+    assert!(frames.iter().filter(|f| f.stream == 0).count() > 10);
+}
+
+#[test]
+fn a_wish_that_gives_the_same_graph_does_not_rebuild_it() {
+    let mut hw = Fake::default();
+    let mut tuner = Script::new(vec![]);
+    tuner.initial.main = Some(small());
+    // Noise reduction cannot run with this size, so asking for it changes nothing.
     tuner.requests = vec![(
         20,
         MediaTuning {
-            main: Some(small()),
+            graph: Some(DENOISE),
             ..Default::default()
         },
     )];
-    let frames = run_tuned(&mut hw, &mut tuner, 120).expect("runs");
-    assert!(
-        tuner.reports.iter().any(|r| matches!(
-            r,
-            Tuned::Main { applied, refused: Some(_), .. } if applied.dim.w == 2592
-        )),
-        "{:?}",
-        tuner.reports
-    );
-    // Refused before any hardware call: no retune, no extra stop (teardown stops two outputs and the JPEG).
-    assert_eq!(count(&hw, "videoenc_retune"), 0);
-    assert_eq!(count(&hw, "videoproc_stop"), 3);
-    assert!(frames.iter().filter(|f| f.stream == 0).count() > 10);
+    run_tuned(&mut hw, &mut tuner, 100).expect("runs");
+    assert_eq!(count(&hw, "common_init"), 1);
+}
+
+#[test]
+fn snapshots_stop_with_hdr_and_noise_reduction_and_come_back_after_it() {
+    let mut hw = Fake::default();
+    let mut tuner = Script::snapshots_at(&[10, 60, 120]);
+    tuner.initial.main = Some(full_main(15));
+    let wish = |graph| MediaTuning {
+        graph: Some(graph),
+        ..Default::default()
+    };
+    let both = GraphWish {
+        denoise: true,
+        ..HDR
+    };
+    tuner.requests = vec![(40, wish(both)), (100, wish(DENOISE))];
+    run_tuned(&mut hw, &mut tuner, 600).expect("runs");
+    let got: Vec<_> = tuner.snapshots.iter().map(Result::is_ok).collect();
+    assert_eq!(got, [true, false, true], "{:?}", tuner.snapshots);
+}
+
+#[test]
+fn hdr_with_noise_reduction_has_no_direct_capture() {
+    let both = GraphWish {
+        hdr: true,
+        denoise: true,
+        direct: true,
+    };
+    assert!(!both.shape(true).direct);
+    assert!(both.shape(false).direct, "no noise reduction at this size");
+    assert!(GraphWish { hdr: false, ..both }.shape(true).direct);
 }
 
 #[test]
@@ -1184,6 +1323,7 @@ fn gradual(fps: u32) -> MainStream {
         fps,
         gdr: true,
         slices: false,
+        tuning: hdal::enc::Tuning::default(),
     }
 }
 
@@ -1489,4 +1629,172 @@ fn h265_combines_with_3d_noise_reduction_gradual_refresh_and_slices() {
         ),
         (hdal::enc::Codec::H265, Some(30), true, Some(2))
     );
+}
+
+#[test]
+fn rate_control_settings_reach_the_main_encoder_and_a_retune_changes_them_live() {
+    use hdal::enc::{Aq, RateMode, Tuning};
+    let mut hw = Fake::default();
+    let vbr = Tuning {
+        mode: RateMode::Vbr,
+        max_qp: 40,
+        aq: Some(Aq {
+            i_str: 6,
+            ..Aq::DRIVER
+        }),
+        ..Tuning::default()
+    };
+    let mut tuner = Script::new(vec![]);
+    tuner.initial.main = Some(MainStream {
+        tuning: vbr,
+        ..fast_main()
+    });
+    run_tuned(&mut hw, &mut tuner, 20).expect("runs");
+    let (_, main) = hw.enc_specs.iter().find(|(i, _)| *i == 0).unwrap();
+    assert_eq!(main.tuning, vbr);
+    // The sub stream is untouched: constant bitrate, the driver's quality parameters.
+    let (_, sub) = hw.enc_specs.iter().find(|(i, _)| *i == 1).unwrap();
+    assert_eq!(sub.tuning, Tuning::default());
+    // `MainStream::of` reads the same back, so an applied stream reports what runs.
+    assert_eq!(MainStream::of(main).tuning, vbr);
+}
+
+fn hdr_tuner(main: MainStream) -> Script {
+    let mut tuner = Script::new(vec![]);
+    tuner.initial.main = Some(main);
+    tuner.initial.graph = Some(HDR);
+    tuner
+}
+
+#[test]
+fn hdr_builds_the_plain_graph_with_its_own_pools_and_a_main_stream_it_can_hold() {
+    let mut hw = Fake::default();
+    // The full size at 30 fps is more than the HDR graph holds: 1920x1440 at 15 fps runs instead.
+    let mut tuner = hdr_tuner(full_main(30));
+    let frames = run_tuned(&mut hw, &mut tuner, 40).expect("runs");
+    assert_eq!(hw.pools, PipelineConfig::e1_zoom().hdr_pools);
+    assert!(!hw.denoise_allowed);
+    assert_eq!(hw.ref_out, None);
+    let (_, main) = hw.enc_specs.iter().find(|(i, _)| *i == 0).unwrap();
+    assert_eq!((main.dim.w, main.dim.h, main.fps), (1920, 1440, 15));
+    assert!(frames.iter().any(|f| f.stream == 0) && frames.iter().any(|f| f.stream == 1));
+    // It is a start on trial: the proven report comes after the trial window.
+    assert!(matches!(
+        tuner.reports.first(),
+        Some(Tuned::Main { at_start: true, .. })
+    ));
+}
+
+#[test]
+fn a_live_request_in_the_hdr_graph_is_held_to_what_it_can_run() {
+    let mut hw = Fake::default();
+    let want = MainStream {
+        dim: hdal::Dim { w: 2592, h: 1944 },
+        fps: 25,
+        ..small()
+    };
+    let mut tuner = hdr_tuner(small());
+    tuner.requests = vec![(
+        5,
+        MediaTuning {
+            main: Some(want),
+            ..Default::default()
+        },
+    )];
+    run_tuned(&mut hw, &mut tuner, 30).expect("runs");
+    let Some(Tuned::Main { applied, .. }) = tuner.reports.last() else {
+        panic!("{:?}", tuner.reports)
+    };
+    assert_eq!((applied.dim.w, applied.fps), (1920, 15));
+}
+
+#[test]
+fn without_hdr_the_graph_does_not_use_the_hdr_pools() {
+    let mut hw = Fake::default();
+    let mut tuner = Script::new(vec![]);
+    tuner.initial.main = Some(small());
+    run_tuned(&mut hw, &mut tuner, 20).expect("runs");
+    assert_ne!(hw.pools, PipelineConfig::e1_zoom().hdr_pools);
+}
+
+#[test]
+fn a_request_for_hdr_tears_the_graph_down_and_builds_it_again_with_the_hdr_pools_and_back() {
+    let mut hw = Fake::default();
+    let mut tuner = Script::new(vec![]);
+    tuner.initial.main = Some(small());
+    tuner.requests = vec![
+        (
+            10,
+            MediaTuning {
+                graph: Some(HDR),
+                ..Default::default()
+            },
+        ),
+        (
+            40,
+            MediaTuning {
+                graph: Some(GraphWish::default()),
+                ..Default::default()
+            },
+        ),
+    ];
+    let frames = run_tuned(&mut hw, &mut tuner, 400).expect("runs");
+    assert_eq!(count(&hw, "common_init"), 3, "built three times");
+    assert_eq!(count(&hw, "common_uninit"), 3);
+    assert_eq!(count(&hw, "audio_cap_start"), 3);
+    assert_eq!(count(&hw, "audio_cap_stop"), 3);
+    assert_eq!(count(&hw, "audio_out_start"), 3);
+    // Frames flow after each build.
+    assert!(frames.iter().filter(|f| f.stream == 0).count() > 3);
+    // The last graph is the plain one again.
+    assert_ne!(hw.pools, PipelineConfig::e1_zoom().hdr_pools);
+    let reports: Vec<_> = tuner
+        .reports
+        .iter()
+        .filter(|t| matches!(t, Tuned::Main { at_start: true, .. }))
+        .collect();
+    assert_eq!(
+        reports.len(),
+        3,
+        "each build reports the main stream it runs"
+    );
+}
+
+#[test]
+fn direct_mode_drops_the_raw_pool_and_adds_one_for_the_small_blocks() {
+    let sizes = |p: &[MemPool]| {
+        p.iter()
+            .map(|p| (p.blk_size, p.blk_cnt))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        sizes(&direct_pools(&denoise_pools(), true, false)),
+        [(16_384, 4), (480_000, 3), (1_900_000, 2), (5_800_000, 2)]
+    );
+    assert_eq!(
+        sizes(&direct_pools(&hdr_pools(), false, true)),
+        [(16_384, 4), (7_558_272, 3), (1_900_000, 2)]
+    );
+    let single = [PipelineConfig::e1_zoom().cap.pool];
+    assert_eq!(
+        sizes(&direct_pools(&single, false, false)),
+        [(16_384, 4), (480_000, 3), (1_900_000, 2), (7_558_272, 3)]
+    );
+}
+
+#[test]
+fn hdr_with_noise_reduction_caps_the_frame_rate_and_the_bitrate_only() {
+    let asked = MainStream {
+        fps: 30,
+        bitrate_bps: 8_192_000,
+        dim: MAIN_SIZES[0],
+        ..MainStream::of(&PipelineConfig::e1_zoom().streams[0])
+    }
+    .spec();
+    let runs = hdr_denoise_main(asked);
+    assert_eq!(
+        (runs.dim, runs.fps, runs.bitrate_bps),
+        (MAIN_SIZES[0], 10, 6_144_000)
+    );
+    assert_eq!(hdr_denoise_main(runs), runs);
 }

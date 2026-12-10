@@ -17,6 +17,9 @@ fn diagnostic_reports_service_and_media_cleanup_errors_after_joining() {
         config_path: config.to_string_lossy().into_owned(),
         config_required: true,
         retunes: Vec::new(),
+        goto: Vec::new(),
+        sensor: None,
+        sets: Vec::new(),
     };
     let trace = Arc::new(Mutex::new(Vec::new()));
     let mut hw = Fake::failing(Step::AudioCapStop, -77);

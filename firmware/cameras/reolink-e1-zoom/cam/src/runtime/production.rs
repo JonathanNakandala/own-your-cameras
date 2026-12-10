@@ -199,8 +199,20 @@ impl Paths {
         self.under(crate::settings::PATH)
     }
 
+    pub fn crash_log(&self) -> PathBuf {
+        self.under(crate::crashlog::PATH)
+    }
+
     pub fn denoise_trial(&self) -> PathBuf {
         self.under(crate::denoise::MARKER)
+    }
+
+    pub fn hdr_trial(&self) -> PathBuf {
+        self.under(crate::denoise::HDR_MARKER)
+    }
+
+    pub fn direct_trial(&self) -> PathBuf {
+        self.under(crate::denoise::DIRECT_MARKER)
     }
 
     pub fn focus_map(&self) -> PathBuf {
@@ -317,7 +329,29 @@ pub fn start<B>(
         ready.mqtt.presets.clone(),
         Box::new(crate::settings::FileDisk::new(paths.presets())),
     );
-    owner.arm_denoise(crate::denoise::Trial::new(paths.denoise_trial()));
+    crate::crashlog::arm(paths.crash_log());
+    owner.set_trials(crate::media_tuning::Trials {
+        hdr: crate::denoise::Trial::hdr(paths.hdr_trial()),
+        denoise: crate::denoise::Trial::new(paths.denoise_trial()),
+        direct: crate::denoise::Trial::direct(paths.direct_trial()),
+    });
+    let main = owner.store.settings().main_stream();
+    let wish = owner.store.settings().graph_wish();
+    crate::crashlog::note(&format!(
+        "start {attempt}: wants hdr={} 3dnr={} direct={}, main {:?} {}x{} {} fps {} kbit/s gdr={} slices={}",
+        wish.hdr,
+        wish.denoise,
+        wish.direct,
+        main.codec,
+        main.dim.w,
+        main.dim.h,
+        main.fps,
+        main.bitrate_bps / 1000,
+        main.gdr,
+        main.slices
+    ));
+    let (sub_codec, sub_mode) = owner.store.settings().sub_stream();
+    let media_config = PipelineConfig::e1_zoom().with_sub(sub_codec, sub_mode);
     let media_tuning = Arc::clone(&owner.media);
     hubs.main.on_subscribe_wants_key(media_tuning.key_request());
     let counters = Arc::new(crate::telemetry::StreamCounters::default());
@@ -331,6 +365,7 @@ pub fn start<B>(
         &media_tuning,
         &motion,
         paths.rtsp_port,
+        &media_config,
     );
     let mqtt_config = ready.mqtt;
     let mqtt_health = Arc::clone(&pipeline);
@@ -368,7 +403,7 @@ pub fn start<B>(
             pid: std::process::id(),
             stop,
             hdal,
-            media: PipelineConfig::e1_zoom(),
+            media: media_config,
             hubs,
             audio,
             pcmu,
@@ -505,13 +540,30 @@ where
                     .as_mut()
                     .ok_or_else(|| io::Error::other("handoff unavailable"))?;
                 let mut clock = feeder_clock;
-                supervise(handoff, &mut clock, feeder_health, stop, |status| {
+                let (watched, at) = (feeder_health.clone(), clock.clone());
+                let mut noted = false;
+                let result = supervise(handoff, &mut clock, feeder_health, stop, |status| {
                     file.publish(status)?;
                     if let Some(status) = status {
                         let _ = ready_tx.try_send(status);
+                        if status.qualifying && !noted {
+                            noted = true;
+                            crate::crashlog::note("healthy for 180 s");
+                        }
                     }
                     Ok(())
-                })
+                });
+                // Written from the feeder itself: whatever is stuck, this thread is not. A stop that was asked
+                // for (a signal) is not a failure.
+                if let Err(error) = &result
+                    && !stop.load(Ordering::Acquire)
+                {
+                    let stale = watched.stale(at.now());
+                    crate::crashlog::failure(&format!(
+                        "watchdog stops being fed: {error}; no progress from {stale:?}"
+                    ));
+                }
+                result
             }) {
             Ok(feeder) => feeder,
             Err(error) => {
@@ -668,6 +720,9 @@ fn finish<H>(
         (true, _) => Err(io::Error::other("runtime stopped before media started")),
         (false, _) => Err(io::Error::other(errors.join("; "))),
     };
+    if let Err(error) = &result {
+        crate::crashlog::failure(&format!("runtime failed: {error}"));
+    }
     Outcome { result, handoff }
 }
 
@@ -693,6 +748,7 @@ pub(crate) fn start_onvif(
     media: &Arc<crate::media_tuning::Handoff>,
     motion: &Arc<crate::mqtt::Motion>,
     rtsp_port: u16,
+    stock: &PipelineConfig,
 ) -> Option<camera_onvif::Service> {
     let port = cfg.onvif.port;
     if port == 0 {
@@ -714,6 +770,7 @@ pub(crate) fn start_onvif(
         identity,
         Arc::clone(media),
         Arc::clone(motion),
+        stock.clone(),
     ));
     match camera_onvif::start(
         camera,

@@ -53,7 +53,8 @@ pub enum Codec {
 impl Codec {
     /// Height of one "row" of the encoder's slice and gradual-refresh parameters, in picture lines: the 16-line
     /// macroblock of H.264, the 64-line coding tree unit of H.265. Slice split is measured to count H.265 rows
-    /// that way (8 rows made 4 slices of a 1944-line picture [V]); gradual refresh is assumed to.
+    /// that way (8 rows made 4 slices of a 1944-line picture [V]), and so does gradual refresh (2 rows over 30
+    /// frames recovered the whole picture [V]).
     pub const fn row_px(self) -> u32 {
         match self {
             Self::H264 => 16,
@@ -62,9 +63,116 @@ impl Codec {
     }
 }
 
-/// One CBR stream.
+/// How the encoder spends bits (`HD_VIDEOENC_RC_MODE`). The library has a fourth, fixed quantiser, that is left out
+/// on purpose: with H.265 it dereferences a null pointer in the kernel (`MP_H265Enc_setInfo` into
+/// `kdrv_videoenc_set`) and takes the whole encoder down until a reboot [V].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RateMode {
+    /// The bitrate every second, whatever the picture needs: the quantiser moves between its limits to hit it.
+    #[default]
+    Cbr,
+    /// The bitrate is an average: easy pictures spend less, hard ones more, within the quantiser limits.
+    Vbr,
+    /// Variable bitrate that notices still pictures and then codes them at a fixed, usually finer, quantiser.
+    Evbr,
+}
+
+/// Adaptive quantisation (`HD_H26XENC_AQ`): the encoder shifts the quantiser per block by the picture's detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Aq {
+    pub enable: bool,
+    /// Strength for intra and for inter frames, 1 to 8.
+    pub i_str: u8,
+    pub p_str: u8,
+    /// The most the quantiser moves up (0 to 8) and down (-8 to 0).
+    pub max_delta_qp: i8,
+    pub min_delta_qp: i8,
+}
+
+impl Aq {
+    /// What the driver starts with (read from `venc/info` on the camera [V]).
+    pub const DRIVER: Self = Self {
+        enable: true,
+        i_str: 3,
+        p_str: 3,
+        max_delta_qp: 8,
+        min_delta_qp: -8,
+    };
+}
+
+/// The in-loop deblocking filter (`HD_H26XENC_DEBLOCK`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Deblock {
+    /// 0 filters everywhere; other values (up to 6) switch it off in places, 1 altogether (H.264 meaning).
+    pub dis_ilf_idc: u8,
+    /// Filter strength offsets, -12 to 12.
+    pub alpha: i8,
+    pub beta: i8,
+}
+
+impl Deblock {
+    pub const DRIVER: Self = Self {
+        dis_ilf_idc: 0,
+        alpha: 0,
+        beta: 0,
+    };
+}
+
+/// Rate control and picture-quality parameters of one encoder, beyond its codec, size and bitrate. `Default` is
+/// what the daemon always did: constant bitrate, quantiser 10 to 45, and the driver's own adaptive quantisation,
+/// row-level rate control and deblocking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tuning {
+    pub mode: RateMode,
+    /// Quantiser (0 to 51, higher is coarser): the first frame's, and the limits the rate control keeps to.
+    pub init_qp: u8,
+    pub min_qp: u8,
+    pub max_qp: u8,
+    /// Seconds a still picture is held before the rate control settles (0 to 20).
+    pub static_time: u32,
+    /// Bits of an intra frame against an inter frame, -100 to 100 (percent more or less).
+    pub ip_weight: i32,
+    /// Quantiser shift by motion, -15 to 15.
+    pub motion_aq: i32,
+    /// [`RateMode::Vbr`]: how soon after a change the rate control follows (0 to 100).
+    pub change_pos: u32,
+    /// [`RateMode::Evbr`]: frames of a still picture before the still quantiser applies (1 to 4096), the share of
+    /// a frame that may move before it is not still (1 to 100 percent), and the quantiser of a still picture.
+    pub still_frames: u32,
+    pub motion_ratio: u32,
+    pub still_qp: u8,
+    /// `None` keeps what the driver starts with; a retune then writes the driver's values back.
+    pub aq: Option<Aq>,
+    pub deblock: Option<Deblock>,
+    /// Row-level rate control: the quantiser adjusts within a frame, not only between frames.
+    pub row_rc: bool,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            mode: RateMode::Cbr,
+            init_qp: 26,
+            min_qp: 10,
+            max_qp: 45,
+            static_time: 4,
+            ip_weight: 0,
+            motion_aq: 0,
+            change_pos: 50,
+            still_frames: 30,
+            motion_ratio: 50,
+            still_qp: 30,
+            aq: None,
+            deblock: None,
+            row_rc: true,
+        }
+    }
+}
+
+/// One stream, constant bitrate unless [`EncSpec::tuning`] says otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncSpec {
+    pub tuning: Tuning,
     pub codec: Codec,
     pub dim: Dim,
     pub fps: u32,

@@ -14,12 +14,12 @@ use std::io;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use crate::pipeline::{MAIN_MAX_BITRATE, MAIN_SIZES, MainStream};
+use crate::pipeline::{GraphWish, MAIN_MAX_BITRATE, MAIN_SIZES, MainStream};
 use crate::ptz::{self, Profile};
 use camera_transport::settings::{self as shared, TomlCodec, Values};
 pub use camera_transport::settings::{Kind, Problem, Rejected, SAVE_WITHIN, Spec};
 use hdal::audio::{Aec, Anr, Tuning};
-use hdal::enc::Codec;
+use hdal::enc::{Aq, Codec, Deblock, RateMode, Tuning as EncTuning};
 
 /// Where the daemon keeps the settings.
 pub const PATH: &str = "/mnt/para/cam-settings.toml";
@@ -46,7 +46,9 @@ pub enum Group {
     Lens,
     /// Autofocus triggers and watchdog (`crate::zoom::af`).
     Autofocus,
-    /// Read once when the media graph is built: takes effect at the next start.
+    /// A feature the media graph is built with: a change rebuilds the graph (about a second without video).
+    Graph,
+    /// Read once when the daemon starts: takes effect at the next start.
     Startup,
 }
 
@@ -75,7 +77,9 @@ impl Section {
     pub fn of(group: Group) -> Option<Self> {
         match group {
             Group::Audio => Some(Self::Audio),
-            Group::Orientation | Group::Picture | Group::Startup => Some(Self::Picture),
+            Group::Orientation | Group::Picture | Group::Graph | Group::Startup => {
+                Some(Self::Picture)
+            }
             Group::MainStream => Some(Self::MainStream),
             Group::Ir => Some(Self::NightVision),
             Group::Led => None,
@@ -169,6 +173,12 @@ pub const MAIN_RESOLUTIONS: &[&str] = &["2592x1944", "1920x1440", "1280x960"];
 /// The main stream's codecs, in the order of [`MAIN_CODEC_VALUES`].
 pub const MAIN_CODECS: &[&str] = &["H.264", "H.265"];
 const MAIN_CODEC_VALUES: [Codec; 2] = [Codec::H264, Codec::H265];
+/// The main stream's rate controls, in the order of [`MAIN_RATE_MODE_VALUES`].
+pub const MAIN_RATE_MODES: &[&str] = &["CBR", "VBR", "EVBR"];
+/// The sub stream's rate controls (constant or variable bitrate), in the order of [`SUB_RATE_MODE_VALUES`].
+pub const SUB_RATE_MODES: &[&str] = &["CBR", "VBR"];
+const SUB_RATE_MODE_VALUES: [RateMode; 2] = [RateMode::Cbr, RateMode::Vbr];
+const MAIN_RATE_MODE_VALUES: [RateMode; 3] = [RateMode::Cbr, RateMode::Vbr, RateMode::Evbr];
 /// The speeds the AN41908 driver distinguishes (`crate::zoom::ZOOM_SPEEDS`); full range 24 s at 20,
 /// 5.5 s at 80 (measured, `docs/hardware/zoom-focus.md`).
 pub const ZOOM_SPEED_OPTIONS: &[&str] = &["20", "40", "60", "80", "100"];
@@ -182,6 +192,95 @@ pub const MAIN_FPS: (i32, i32) = (5, 30);
 /// How far behind the head the dashboard picture runs: a tap is resolved against the pose this long before it
 /// arrived. Measured on the camera's go2rtc stream (`docs/hardware/position3d.md`).
 pub const TAP_DELAY_DEFAULT_MS: i32 = 500;
+
+/// The key of the profile select: a named bundle of main stream settings.
+pub const PROFILE_KEY: &str = "main_profile";
+
+/// A named bundle of main stream settings, chosen as one (and the start-time ones among them, such as HDR, apply at the
+/// next start). Only its own settings count: the others stay as they are,
+/// so a setting outside the bundle can change without leaving the profile.
+#[derive(Debug, Clone, Copy)]
+pub struct MainProfile {
+    pub name: &'static str,
+    /// Setting keys with their values as an MQTT payload gives them (`Setting::parse`).
+    pub set: &'static [(&'static str, &'static str)],
+}
+
+/// The profiles, after the "Custom" entry that the select shows whenever the settings match none of them.
+/// Starting points, not tuned results: what was measured is in `docs/settings.md`.
+pub const PROFILES: &[MainProfile] = &[
+    MainProfile {
+        name: "30 fps VBR",
+        set: &[
+            ("main_resolution", "2592x1944"),
+            ("main_fps", "30"),
+            ("main_codec", "H.265"),
+            ("main_rate_mode", "VBR"),
+            ("main_bitrate", "1500"),
+            ("main_hdr", "OFF"),
+            ("isp_3dnr", "ON"),
+        ],
+    },
+    MainProfile {
+        name: "Detail 15 fps CBR",
+        set: &[
+            ("main_resolution", "2592x1944"),
+            ("main_fps", "15"),
+            ("main_codec", "H.265"),
+            ("main_rate_mode", "CBR"),
+            ("main_bitrate", "4500"),
+            ("main_hdr", "OFF"),
+            ("isp_3dnr", "ON"),
+        ],
+    },
+    MainProfile {
+        name: "Low bandwidth",
+        set: &[
+            ("main_resolution", "1280x960"),
+            ("main_fps", "15"),
+            ("main_codec", "H.265"),
+            ("main_rate_mode", "VBR"),
+            ("main_bitrate", "800"),
+            ("main_hdr", "OFF"),
+            ("isp_3dnr", "ON"),
+        ],
+    },
+    MainProfile {
+        name: "HDR 15 fps",
+        set: &[
+            ("main_resolution", "2592x1944"),
+            ("main_fps", "15"),
+            ("main_codec", "H.265"),
+            ("main_rate_mode", "CBR"),
+            ("main_bitrate", "6000"),
+            ("main_hdr", "ON"),
+            ("isp_3dnr", "OFF"),
+        ],
+    },
+    // No snapshots and no direct capture while it runs (`docs/settings.md`).
+    MainProfile {
+        name: "HDR low noise 10 fps",
+        set: &[
+            ("main_resolution", "2592x1944"),
+            ("main_fps", "10"),
+            ("main_codec", "H.265"),
+            ("main_rate_mode", "CBR"),
+            ("main_bitrate", "6000"),
+            ("main_hdr", "ON"),
+            ("isp_3dnr", "ON"),
+        ],
+    },
+];
+
+/// The profile select's options: [`PROFILES`] after "Custom" (index 0), in step (a test checks it).
+pub const PROFILE_NAMES: &[&str] = &[
+    "Custom",
+    "30 fps VBR",
+    "Detail 15 fps CBR",
+    "Low bandwidth",
+    "HDR 15 fps",
+    "HDR low noise 10 fps",
+];
 
 const BASE: &[Setting] = &[
     number(
@@ -379,6 +478,13 @@ const BASE: &[Setting] = &[
         Some("%"),
         2,
     ),
+    select(
+        PROFILE_KEY,
+        "Main profile",
+        Group::MainStream,
+        PROFILE_NAMES,
+        0,
+    ),
     number(
         "main_bitrate",
         "Main bitrate",
@@ -409,14 +515,155 @@ const BASE: &[Setting] = &[
         MAIN_CODECS,
         1,
     ),
-    switch("main_gdr", "Main gradual refresh", Group::MainStream, true),
+    switch("main_gdr", "Main gradual refresh", Group::MainStream, false),
     switch(
         "main_slice_split",
         "Main slice split",
         Group::MainStream,
         true,
     ),
-    switch("isp_3dnr", "3D noise reduction", Group::Startup, true),
+    select(
+        "main_rate_mode",
+        "Main rate control",
+        Group::MainStream,
+        MAIN_RATE_MODES,
+        0,
+    ),
+    number(
+        "main_qp_min",
+        "Main quantiser minimum",
+        Group::MainStream,
+        (0, 51),
+        None,
+        10,
+    ),
+    number(
+        "main_qp_max",
+        "Main quantiser maximum",
+        Group::MainStream,
+        (0, 51),
+        None,
+        45,
+    ),
+    number(
+        "main_static_time",
+        "Main still-picture hold",
+        Group::MainStream,
+        (0, 20),
+        Some("s"),
+        4,
+    ),
+    number(
+        "main_ip_weight",
+        "Main key frame weight",
+        Group::MainStream,
+        (-100, 100),
+        Some("%"),
+        0,
+    ),
+    number(
+        "main_motion_aq",
+        "Main motion quantiser shift",
+        Group::MainStream,
+        (-15, 15),
+        None,
+        0,
+    ),
+    number(
+        "main_vbr_change",
+        "Main VBR follow speed",
+        Group::MainStream,
+        (0, 100),
+        None,
+        50,
+    ),
+    number(
+        "main_still_frames",
+        "Main EVBR still frames",
+        Group::MainStream,
+        (1, 4096),
+        None,
+        30,
+    ),
+    number(
+        "main_motion_ratio",
+        "Main EVBR motion threshold",
+        Group::MainStream,
+        (1, 100),
+        Some("%"),
+        50,
+    ),
+    number(
+        "main_still_qp",
+        "Main EVBR still quantiser",
+        Group::MainStream,
+        (0, 51),
+        None,
+        30,
+    ),
+    switch(
+        "main_aq",
+        "Main adaptive quantisation",
+        Group::MainStream,
+        true,
+    ),
+    number(
+        "main_aq_strength",
+        "Main adaptive quantisation strength",
+        Group::MainStream,
+        (1, 8),
+        None,
+        3,
+    ),
+    number(
+        "main_aq_range",
+        "Main adaptive quantisation range",
+        Group::MainStream,
+        (0, 8),
+        None,
+        8,
+    ),
+    switch(
+        "main_row_rc",
+        "Main row rate control",
+        Group::MainStream,
+        true,
+    ),
+    number(
+        "main_deblock_idc",
+        "Main deblocking filter",
+        Group::MainStream,
+        (0, 6),
+        None,
+        0,
+    ),
+    number(
+        "main_deblock_alpha",
+        "Main deblocking alpha",
+        Group::MainStream,
+        (-12, 12),
+        None,
+        0,
+    ),
+    number(
+        "main_deblock_beta",
+        "Main deblocking beta",
+        Group::MainStream,
+        (-12, 12),
+        None,
+        0,
+    ),
+    switch("isp_3dnr", "3D noise reduction", Group::Graph, true),
+    switch("main_hdr", "HDR", Group::Graph, false),
+    switch("main_direct", "Direct capture", Group::Graph, true),
+    select("sub_codec", "Sub codec", Group::Startup, MAIN_CODECS, 0),
+    select(
+        "sub_rate_mode",
+        "Sub rate control",
+        Group::Startup,
+        SUB_RATE_MODES,
+        0,
+    ),
 ];
 
 static SETTINGS: LazyLock<Vec<Setting>> = LazyLock::new(|| {
@@ -611,10 +858,49 @@ impl Settings {
         crate::orientation::Orientation::new(self.on("mirror"), self.on("flip"))
     }
 
-    /// Whether the next start builds the graph with the video processor's 3D noise reduction (which also needs
-    /// the full-size main stream and a clean trial history, `crate::denoise`).
-    pub fn denoise(&self) -> bool {
-        self.on("isp_3dnr")
+    /// The features the video graph is asked for: 3D noise reduction (which also needs the full-size main stream),
+    /// two-frame HDR (a main stream of at most 15 fps; 10 together with noise reduction, without snapshots) and
+    /// direct capture (`docs/hardware/direct-mode.md`). Each has a trial (`crate::denoise`).
+    pub fn graph_wish(&self) -> GraphWish {
+        GraphWish {
+            hdr: self.on("main_hdr"),
+            denoise: self.on("isp_3dnr"),
+            direct: self.on("main_direct"),
+        }
+    }
+
+    /// The sub stream's codec and rate control, read at start only (its size and frame rate stay stock's).
+    pub fn sub_stream(&self) -> (Codec, RateMode) {
+        (
+            MAIN_CODEC_VALUES[self.choice("sub_codec")],
+            SUB_RATE_MODE_VALUES[self.choice("sub_rate_mode")],
+        )
+    }
+
+    /// These settings once `pairs` (key, value text) are applied: main stream settings, the graph's features or a
+    /// profile. A RAM-only way to try them on a camera (`cam serve --diagnostic --set`).
+    pub fn changed_by(&self, pairs: &[(String, String)]) -> Result<Self, String> {
+        let mut next = self.clone();
+        for (key, text) in pairs {
+            let setting = spec(key).ok_or_else(|| format!("{key}: no such setting"))?;
+            if !matches!(setting.group, Group::MainStream | Group::Graph) {
+                return Err(format!("{key}: not a video setting"));
+            }
+            let value = setting.parse(text)?;
+            if key == PROFILE_KEY {
+                let profile = usize::try_from(value - 1)
+                    .ok()
+                    .and_then(|i| PROFILES.get(i));
+                for (key, text) in profile.into_iter().flat_map(|p| p.set) {
+                    let member = spec(key).ok_or_else(|| format!("{key}: no such setting"))?;
+                    next.set(key, member.parse(text)?);
+                }
+            }
+            next.set(key, value);
+        }
+        next.coherent()
+            .map_err(|(a, b)| format!("{a} must stay consistent with {b}"))?;
+        Ok(next)
     }
 
     pub fn main_stream(&self) -> MainStream {
@@ -625,6 +911,41 @@ impl Settings {
             fps: self.int("main_fps") as u32,
             gdr: self.on("main_gdr"),
             slices: self.on("main_slice_split"),
+            tuning: self.main_tuning(),
+        }
+    }
+
+    /// The encoder's rate control and quality parameters. Adaptive quantisation, deblocking and row-level rate
+    /// control are only written when they differ from what the driver starts with.
+    fn main_tuning(&self) -> EncTuning {
+        let (min_qp, max_qp) = (self.int("main_qp_min") as u8, self.int("main_qp_max") as u8);
+        let aq = Aq {
+            enable: self.on("main_aq"),
+            i_str: self.int("main_aq_strength") as u8,
+            p_str: self.int("main_aq_strength") as u8,
+            max_delta_qp: self.int("main_aq_range") as i8,
+            min_delta_qp: -(self.int("main_aq_range") as i8),
+        };
+        let deblock = Deblock {
+            dis_ilf_idc: self.int("main_deblock_idc") as u8,
+            alpha: self.int("main_deblock_alpha") as i8,
+            beta: self.int("main_deblock_beta") as i8,
+        };
+        EncTuning {
+            mode: MAIN_RATE_MODE_VALUES[self.choice("main_rate_mode")],
+            init_qp: EncTuning::default().init_qp.clamp(min_qp, max_qp),
+            min_qp,
+            max_qp,
+            static_time: self.int("main_static_time") as u32,
+            ip_weight: self.int("main_ip_weight"),
+            motion_aq: self.int("main_motion_aq"),
+            change_pos: self.int("main_vbr_change") as u32,
+            still_frames: self.int("main_still_frames") as u32,
+            motion_ratio: self.int("main_motion_ratio") as u32,
+            still_qp: self.int("main_still_qp") as u8,
+            aq: (aq != Aq::DRIVER).then_some(aq),
+            deblock: (deblock != Deblock::DRIVER).then_some(deblock),
+            row_rc: self.on("main_row_rc"),
         }
     }
 
@@ -671,6 +992,37 @@ impl Settings {
             }
             s.set_shown("main_gdr", i32::from(m.gdr));
             s.set_shown("main_slice_split", i32::from(m.slices));
+            let t = &m.tuning;
+            if let Some(i) = MAIN_RATE_MODE_VALUES.iter().position(|r| *r == t.mode) {
+                s.set_shown("main_rate_mode", i as i32);
+            }
+            for (k, v) in [
+                ("main_qp_min", i32::from(t.min_qp)),
+                ("main_qp_max", i32::from(t.max_qp)),
+                ("main_static_time", t.static_time as i32),
+                ("main_ip_weight", t.ip_weight),
+                ("main_motion_aq", t.motion_aq),
+                ("main_vbr_change", t.change_pos as i32),
+                ("main_still_frames", t.still_frames as i32),
+                ("main_motion_ratio", t.motion_ratio as i32),
+                ("main_still_qp", i32::from(t.still_qp)),
+                ("main_row_rc", i32::from(t.row_rc)),
+            ] {
+                s.set_shown(k, v);
+            }
+            let aq = t.aq.unwrap_or(Aq::DRIVER);
+            let db = t.deblock.unwrap_or(Deblock::DRIVER);
+            for (k, v) in [
+                ("main_aq", i32::from(aq.enable)),
+                ("main_aq_strength", i32::from(aq.i_str)),
+                ("main_aq_range", i32::from(aq.max_delta_qp)),
+                ("main_deblock_idc", i32::from(db.dis_ilf_idc)),
+                ("main_deblock_alpha", i32::from(db.alpha)),
+                ("main_deblock_beta", i32::from(db.beta)),
+            ] {
+                s.set_shown(k, v);
+            }
+            s.set_shown(PROFILE_KEY, s.matching_profile());
         }
         s
     }
@@ -682,6 +1034,21 @@ impl Settings {
         }
     }
 
+    /// The select index of the profile these settings match: the first whose every setting is in force, else 0
+    /// ("Custom").
+    pub fn matching_profile(&self) -> i32 {
+        PROFILES
+            .iter()
+            .position(|p| {
+                p.set.iter().all(|(k, text)| {
+                    spec(k)
+                        .and_then(|s| s.parse(text).ok())
+                        .is_some_and(|v| self.get(k) == Some(v))
+                })
+            })
+            .map_or(0, |i| i as i32 + 1)
+    }
+
     /// Rules between fields: hysteresis of the IR thresholds, start speed within the speed.
     fn coherent(&self) -> Result<(), (&'static str, &'static str)> {
         if self.int("ir_to_night") <= self.int("ir_to_day") {
@@ -689,6 +1056,9 @@ impl Settings {
         }
         if self.int("ptz_start_speed") > self.int("ptz_speed") {
             return Err(("ptz_start_speed", "ptz_speed"));
+        }
+        if self.int("main_qp_min") > self.int("main_qp_max") {
+            return Err(("main_qp_min", "main_qp_max"));
         }
         Ok(())
     }
@@ -732,6 +1102,7 @@ pub fn markdown_table() -> String {
             Group::Motion => "next move",
             Group::Lens => "next zoom move",
             Group::Autofocus => "live",
+            Group::Graph => "video restarts (about 1 s)",
             Group::Startup => "after reboot",
         };
         let section = s.section().map_or("camera", Section::name);
@@ -833,6 +1204,14 @@ impl<D: Disk> Store<D> {
                 });
             }
         }
+        // The select holds what the settings match, whatever an older file or a hand edit said.
+        let matching = settings.matching_profile();
+        if settings.get(PROFILE_KEY) != Some(matching)
+            && let Some(select) = spec(PROFILE_KEY)
+        {
+            let _ = values.observe(select.spec.slot, matching);
+            settings.set(PROFILE_KEY, matching);
+        }
         let store = Self {
             values,
             settings,
@@ -879,6 +1258,9 @@ impl<D: Disk> Store<D> {
         if self.settings.get(spec.spec.key) == Some(value) {
             return Ok(None);
         }
+        if spec.spec.key == PROFILE_KEY {
+            return self.apply_profile(spec, value, now);
+        }
         let mut next = self.settings.clone();
         next.set(spec.spec.key, value);
         if let Err((a, b)) = next.coherent() {
@@ -886,7 +1268,57 @@ impl<D: Disk> Store<D> {
         }
         self.values.put(spec.spec.slot, value, now)?;
         self.settings = next;
+        self.follow_profile(now)?;
         Ok(Some(Change { spec, value }))
+    }
+
+    /// Puts every setting of profile `value` in force together, or none of them. "Custom" is not a bundle: it
+    /// changes nothing (the select shows it by itself once a setting leaves its profile).
+    fn apply_profile(
+        &mut self,
+        spec: &'static Setting,
+        value: i32,
+        now: Duration,
+    ) -> Result<Option<Change>, Rejected> {
+        let Some(profile) = usize::try_from(value - 1)
+            .ok()
+            .and_then(|i| PROFILES.get(i))
+        else {
+            return Ok(None);
+        };
+        let mut next = self.settings.clone();
+        let mut members = Vec::new();
+        for (key, text) in profile.set {
+            let member = crate::settings::spec(key)
+                .ok_or_else(|| Rejected(format!("profile {}: no setting {key}", profile.name)))?;
+            let v = member.spec.parse(text)?;
+            next.set(key, v);
+            members.push((member, v));
+        }
+        if let Err((a, b)) = next.coherent() {
+            return Err(Rejected(format!("{a} must stay consistent with {b}")));
+        }
+        // The members are valid together; written one by one they would pass through states that are not.
+        for (member, v) in members {
+            if self.settings.get(member.spec.key) != Some(v) {
+                self.values.put(member.spec.slot, v, now)?;
+            }
+        }
+        self.settings = next;
+        self.follow_profile(now)?;
+        Ok(Some(Change { spec, value }))
+    }
+
+    /// Keeps the stored profile select equal to the profile the settings match.
+    fn follow_profile(&mut self, now: Duration) -> Result<(), Rejected> {
+        let matching = self.settings.matching_profile();
+        if self.settings.get(PROFILE_KEY) != Some(matching)
+            && let Some(select) = crate::settings::spec(PROFILE_KEY)
+        {
+            self.values.put(select.spec.slot, matching, now)?;
+            self.settings.set(PROFILE_KEY, matching);
+        }
+        Ok(())
     }
 
     /// Takes the main stream the media thread reports it runs (after a refusal or a revert) as the
@@ -900,6 +1332,23 @@ impl<D: Disk> Store<D> {
             "main_codec",
             "main_gdr",
             "main_slice_split",
+            "main_rate_mode",
+            "main_qp_min",
+            "main_qp_max",
+            "main_static_time",
+            "main_ip_weight",
+            "main_motion_aq",
+            "main_vbr_change",
+            "main_still_frames",
+            "main_motion_ratio",
+            "main_still_qp",
+            "main_aq",
+            "main_aq_strength",
+            "main_aq_range",
+            "main_row_rc",
+            "main_deblock_idc",
+            "main_deblock_alpha",
+            "main_deblock_beta",
         ] {
             if let (Some(spec), Some(v)) = (spec(key), shown.get(key)) {
                 let _ = self.put(spec, v, now);
@@ -989,7 +1438,7 @@ impl Owner {
             crate::pipeline::MediaTuning {
                 audio: Some(s.audio()),
                 main: Some(s.main_stream()),
-                denoise: None,
+                graph: Some(s.graph_wish()),
             },
         ));
         Self {
@@ -1002,14 +1451,10 @@ impl Owner {
 }
 
 impl Owner {
-    /// Decides whether this start runs 3D noise reduction (the setting, the main size and the trial marker, see
-    /// [`crate::denoise`]) and tells the media hand-off. Call once, before the media thread starts.
-    pub fn arm_denoise(&self, trial: crate::denoise::Trial) {
-        let s = self.store.settings();
-        let full = s.main_stream().dim == MAIN_SIZES[0];
-        if trial.decide(s.denoise(), full) == crate::denoise::Decision::Trial {
-            self.media.arm_denoise(trial);
-        }
+    /// Puts HDR, 3D noise reduction and direct capture on trial ([`crate::denoise`]). Call once, before the media
+    /// thread starts.
+    pub fn set_trials(&self, trials: crate::media_tuning::Trials) {
+        self.media.set_trials(trials);
     }
 }
 

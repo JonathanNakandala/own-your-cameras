@@ -27,6 +27,8 @@ else
     stock_init
 fi
 vendor() {
+    # The vendor stack moves the head, so the position cam saved is wrong from here on.
+    rm -f "$root/mnt/para/cam-ptz.pose"
     if [ -n "$root" ]; then
         "$root/etc/init.d/cam-stock-vendor"
     else

@@ -87,7 +87,8 @@ impl<B: Bus, I: Isp, H: Hw, O: Platform> Device<B, I, H, O> {
             .map_err(|e| e.to_string())?;
         ptz.init().map_err(|e| e.to_string())?;
         ptz.set_ears(Some(Box::new(media.ears())));
-        ptz.home().map_err(|e| e.to_string())?;
+        let how = ptz.home_on_start().map_err(|e| e.to_string())?;
+        eprintln!("ptz: homed: {how:?}");
         lens.init_with(Duration::from_secs(30), &mut || {
             ptz.checkpoint()
                 .map_err(|e| crate::zoom::Error::Ioctl(e.to_string()))
@@ -138,16 +139,7 @@ impl<B: Bus, I: Isp, H: Hw, O: Platform> Device<B, I, H, O> {
             last_calibration: None,
             _controls_lease: None,
         };
-        if let Err(e) = device.apply_ir_mode() {
-            device.refused.push(format!("ir: {e}"));
-        }
-        for item in crate::isp_iq::ITEMS {
-            if let Some(v) = s.picture(item.key)
-                && let Err(e) = crate::isp_iq::apply(device.lens.isp_mut(), item.key, v)
-            {
-                device.refused.push(format!("{}: {e}", item.key));
-            }
-        }
+        device.apply_picture();
         for r in &device.refused {
             eprintln!("settings: {r}");
         }
@@ -157,6 +149,33 @@ impl<B: Bus, I: Isp, H: Hw, O: Platform> Device<B, I, H, O> {
         device.af.request(Trigger::Startup, Duration::ZERO);
         device.af_shown = device.af.state().to_string();
         Ok(device)
+    }
+
+    /// The IR mode and the picture controls, in force on the running graph; a refused one is reported.
+    fn apply_picture(&mut self) {
+        let s = self.store.settings().clone();
+        if let Err(e) = self.apply_ir_mode() {
+            self.refused.push(format!("ir: {e}"));
+        }
+        for item in crate::isp_iq::ITEMS {
+            if let Some(v) = s.picture(item.key)
+                && let Err(e) = crate::isp_iq::apply(self.lens.isp_mut(), item.key, v)
+            {
+                self.refused.push(format!("{}: {e}", item.key));
+            }
+        }
+    }
+
+    /// A live switch built a new graph, and the ISP started over with the sensor's own orientation (the picture
+    /// would be upside down) and default picture controls: apply the settings again, then focus once the picture
+    /// is there.
+    fn restore_after_rebuild(&mut self) {
+        let orientation = self.store.settings().orientation();
+        if let Err(e) = orientation.apply(self.lens.isp_mut()) {
+            self.refused.push(format!("orientation: {e}"));
+        }
+        self.apply_picture();
+        self.af.request(Trigger::Startup, self.now);
     }
 
     /// Ends a home at the `Default` preset (pan, tilt and zoom), so the pose after a start or a Home is always
@@ -439,8 +458,9 @@ impl<B: Bus, I: Isp, H: Hw, O: Platform> Device<B, I, H, O> {
                 self.media.request_audio(s.audio());
                 Ok(())
             }
-            Group::MainStream => {
-                self.media.request_main(s.main_stream());
+            // One request for both: the profile select changes settings of either kind.
+            Group::MainStream | Group::Graph => {
+                self.media.request_video(s.main_stream(), s.graph_wish());
                 Ok(())
             }
             Group::Orientation => s
@@ -821,10 +841,14 @@ impl<B: Bus + Send, I: Isp + Send, H: Hw + Send, O: Platform> Hardware for Devic
     }
     fn tick(&mut self, now: Duration) -> Result<Option<Duration>, String> {
         self.now = now;
+        if self.media.take_rebuilt() {
+            self.restore_after_rebuild();
+        }
         if let Err(e) = self.ptz.checkpoint() {
             self.preset = None;
             return Err(e.to_string());
         }
+        self.ptz.save_pose();
         let mut wait: Option<Duration> = None;
         let mut sooner = |d: Duration| wait = Some(wait.map_or(d, |w| w.min(d)));
         let mut errors = Vec::new();
@@ -969,6 +993,8 @@ impl<B: Bus + Send, I: Isp + Send, H: Hw + Send, O: Platform> Hardware for Devic
         }
         // Audio and main-stream states are what the media thread reports it runs.
         let (audio, main) = self.media.applied();
+        // While a change is on its way the settings are shown, not the stream being replaced.
+        let main = main.filter(|_| !self.media.switching());
         let shown = self
             .store
             .settings()
@@ -1069,6 +1095,8 @@ fn af_attributes(
     .to_string()
 }
 
+use crate::ptz::pose::PoseFile;
+
 pub struct LinuxPlatform;
 impl Platform for LinuxPlatform {
     fn reboot(&mut self) -> Result<(), String> {
@@ -1083,20 +1111,28 @@ impl Platform for LinuxPlatform {
     }
 }
 /// [`open`] for the runtimes, which open the hardware inside their MQTT worker.
-pub fn opener() -> crate::runtime::production::HardwareOpener {
-    Box::new(|owner| open(owner).map(|hw| Box::new(hw) as Box<dyn Hardware>))
+/// `pose` is where the pan/tilt position is kept between runs.
+pub fn opener(pose: &'static str) -> crate::runtime::production::HardwareOpener {
+    Box::new(move |owner| open(owner, pose).map(|hw| Box::new(hw) as Box<dyn Hardware>))
 }
 
-pub fn open(owner: Owner) -> Result<impl Hardware, String> {
+pub fn open(owner: Owner, pose: &str) -> Result<impl Hardware, String> {
     use crate::ownership::{self, RUNTIME_LOCK, Resource};
     let runtime = std::path::Path::new(RUNTIME_LOCK);
     let lease = ownership::exclusive(runtime, Resource::Controls).map_err(|e| e.to_string())?;
     let stop = crate::control_stop::Owner::bind(&ownership::stop_endpoint(runtime))
         .map_err(|e| e.to_string())?;
-    let ptz = Ptz::new(
+    let mut ptz = Ptz::new(
         crate::ptz::i2c::I2cBus::open(crate::ptz::i2c::DEVICE).map_err(|e| e.to_string())?,
     )
     .with_stop_owner(stop);
+    // A run that keeps its own position will move the head, and the production one would then be wrong.
+    if pose != crate::ptz::pose::PATH {
+        PoseFile::open(crate::ptz::pose::PATH)
+            .forget()
+            .map_err(|e| e.to_string())?;
+    }
+    ptz.set_pose_file(PoseFile::open(pose));
     let isp =
         crate::zoom::isp::NvtIsp::open(crate::zoom::isp::DEVICE).map_err(|e| e.to_string())?;
     let lens = Lens::new(isp);

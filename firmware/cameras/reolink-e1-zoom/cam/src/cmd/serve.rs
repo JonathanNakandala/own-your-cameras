@@ -7,7 +7,7 @@ use super::{CliError, OnHdal, Ownership, on_hdal};
 use crate::ownership::Resource;
 use crate::runtime::valid_attempt;
 
-pub const USAGE: &str = "usage: cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]...";
+pub const USAGE: &str = "usage: cam serve --attempt TOKEN | cam serve --diagnostic [--port N] [--auth FILE | --no-auth] [--seconds N] [--config FILE] [--retune SECONDS:WxH@FPS@KBPS[@gdr][@slices][@h265]]... [--set SECONDS:KEY=VALUE[,KEY=VALUE]...]... [--goto SECONDS:PRESET]... [--sensor MODE,RAWBITS,CAPFUNC[,WxH]]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -19,6 +19,63 @@ pub struct Diagnostic {
     /// Main-stream changes the run asks for itself, at these seconds after it starts (a RAM-only way to try live
     /// changes on a camera without a broker): `--retune 60:2592x1944@10@4096`.
     pub retunes: Vec<(u64, crate::pipeline::MainStream)>,
+    /// The same with the settings' own keys: `--set 60:main_rate_mode=VBR,main_bitrate=2000` or
+    /// `--set 90:main_profile=HDR 15 fps`, each on top of the ones before it, so every video setting can be tried
+    /// without a broker.
+    pub sets: Vec<(u64, Vec<(String, String)>)>,
+    /// `--goto 20:Default`: go to the saved preset (the view the camera really watches) that many seconds after the
+    /// run starts, once the motion owner is up. Repeat it for a path (each move is asked at its own time).
+    pub goto: Vec<(u64, String)>,
+    /// `--sensor MODE,RAWBITS,CAPFUNC[,WxH]`: another sensor mode, raw format, capture functions and capture size than
+    /// the daemon's own (`auto,10,0` is the daemon's), to compare what the sensor delivers.
+    pub sensor: Option<(hdal::SensorOverride, Option<hdal::Dim>)>,
+}
+
+/// `MODE,RAWBITS,CAPFUNC[,WxH]`: MODE `auto` or a number, RAWBITS 10 or 12 (or a pixel format word in hex, `0x...`),
+/// CAPFUNC the extra capture functions in hex.
+pub fn parse_sensor(text: &str) -> Option<(hdal::SensorOverride, Option<hdal::Dim>)> {
+    let mut it = text.split(',');
+    let mode = match it.next()? {
+        "auto" => None,
+        n => Some(n.parse().ok()?),
+    };
+    let pxlfmt = match it.next()? {
+        "10" => 0x410a_0000,
+        "12" => 0x410c_0000,
+        h => u32::from_str_radix(h.strip_prefix("0x")?, 16).ok()?,
+    };
+    let cap_func = u32::from_str_radix(it.next()?.trim_start_matches("0x"), 16).ok()?;
+    let dim = match it.next() {
+        None => None,
+        Some(wh) => {
+            let (w, h) = wh.split_once('x')?;
+            Some(hdal::Dim {
+                w: w.parse().ok()?,
+                h: h.parse().ok()?,
+            })
+        }
+    };
+    Some((
+        hdal::SensorOverride {
+            mode,
+            pxlfmt,
+            cap_func,
+        },
+        dim,
+    ))
+}
+
+/// `SECONDS:key=value[,key=value...]`.
+pub fn parse_set(text: &str) -> Option<(u64, Vec<(String, String)>)> {
+    let (at, rest) = text.split_once(':')?;
+    let pairs = rest
+        .split(',')
+        .map(|p| {
+            let (k, v) = p.split_once('=')?;
+            (!k.is_empty()).then(|| (k.to_string(), v.to_string()))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((at.parse().ok()?, pairs))
 }
 
 /// `SECONDS:WxH@FPS@KBPS`.
@@ -52,6 +109,7 @@ pub fn parse_retune(text: &str) -> Option<(u64, crate::pipeline::MainStream)> {
             bitrate_bps: kbps.parse::<u32>().ok()?.checked_mul(1000)?,
             gdr,
             slices,
+            tuning: hdal::enc::Tuning::default(),
         },
     ))
 }
@@ -59,6 +117,23 @@ pub fn parse_retune(text: &str) -> Option<(u64, crate::pipeline::MainStream)> {
 #[cfg(test)]
 mod retune_tests {
     use super::*;
+
+    #[test]
+    fn a_set_is_seconds_and_key_value_pairs() {
+        assert_eq!(
+            parse_set("60:main_rate_mode=VBR,main_bitrate=2000"),
+            Some((
+                60,
+                vec![
+                    ("main_rate_mode".into(), "VBR".into()),
+                    ("main_bitrate".into(), "2000".into())
+                ]
+            ))
+        );
+        for bad in ["", "60", "60:", "60:a", "x:a=1", "60:=1", "60:a=1,b"] {
+            assert_eq!(parse_set(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn a_retune_is_seconds_size_rate_and_bitrate() {
@@ -149,6 +224,9 @@ pub fn parse(args: &[String]) -> Result<Serve, CliError> {
                 config_path: "/mnt/para/cam.toml".into(),
                 config_required: false,
                 retunes: Vec::new(),
+                sets: Vec::new(),
+                goto: Vec::new(),
+                sensor: None,
             };
             while let Some(a) = it.next() {
                 if a == "--no-auth" {
@@ -165,6 +243,13 @@ pub fn parse(args: &[String]) -> Result<Serve, CliError> {
                         d.config_required = true;
                     }
                     "--retune" => d.retunes.push(parse_retune(v).ok_or_else(usage)?),
+                    "--set" => d.sets.push(parse_set(v).ok_or_else(usage)?),
+                    "--sensor" => d.sensor = Some(parse_sensor(v).ok_or_else(usage)?),
+                    "--goto" => {
+                        let (at, name) = v.split_once(':').ok_or_else(usage)?;
+                        d.goto
+                            .push((at.parse().map_err(|_| usage())?, name.to_string()));
+                    }
                     _ => return Err(usage()),
                 }
             }
@@ -204,7 +289,7 @@ impl OnHdal for Diagnostic {
             &self,
             hdal,
             &crate::signals::STOP,
-            crate::mqtt::device::opener(),
+            crate::mqtt::device::opener(crate::ptz::pose::DIAGNOSTIC_PATH),
         ) {
             Ok(r) => {
                 println!(
@@ -227,6 +312,10 @@ pub const DIAGNOSTIC_FOCUS_MAP: &str = "/mnt/tmp/cam-focus-map.toml";
 pub const DIAGNOSTIC_PRESETS: &str = "/mnt/tmp/cam-presets.toml";
 /// The 3D noise reduction trial marker of a diagnostic run (RAM, so a reboot always starts clean).
 pub const DIAGNOSTIC_TRIAL: &str = "/mnt/tmp/cam-3dnr.trial";
+/// The same for the HDR graph's trial.
+pub const DIAGNOSTIC_HDR_TRIAL: &str = "/mnt/tmp/cam-hdr.trial";
+/// And for direct capture's.
+pub const DIAGNOSTIC_DIRECT_TRIAL: &str = "/mnt/tmp/cam-direct.trial";
 
 /// Actual diagnostic orchestration, injected only at the camera hardware boundary.
 /// Caller retains diagnostic ownership until this returns; all workers join before HDAL teardown.
@@ -317,25 +406,75 @@ pub fn diagnostic_with<
         Box::new(crate::settings::FileDisk::new(DIAGNOSTIC_PRESETS)),
     ));
     if let Some(o) = &owner {
-        o.arm_denoise(crate::denoise::Trial::new(DIAGNOSTIC_TRIAL));
+        o.set_trials(crate::media_tuning::Trials {
+            hdr: crate::denoise::Trial::hdr(DIAGNOSTIC_HDR_TRIAL),
+            denoise: crate::denoise::Trial::new(DIAGNOSTIC_TRIAL),
+            direct: crate::denoise::Trial::direct(DIAGNOSTIC_DIRECT_TRIAL),
+        });
     }
     let media_tuning = owner
         .as_ref()
         .map(|o| std::sync::Arc::clone(&o.media))
         .unwrap_or_default();
-    if !d.retunes.is_empty() {
-        let (media, plan) = (Arc::clone(&media_tuning), d.retunes.clone());
+    // The sub stream's codec and rate control are read at start, as in production.
+    let media_config = owner
+        .as_ref()
+        .map(|o| o.store.settings().sub_stream())
+        .map_or_else(PipelineConfig::e1_zoom, |(codec, mode)| {
+            PipelineConfig::e1_zoom().with_sub(codec, mode)
+        });
+    let mut media_config = media_config;
+    if let Some((over, dim)) = d.sensor {
+        hdal::set_sensor_override(Some(over));
+        if let Some(dim) = dim {
+            media_config.cap.dim = dim;
+        }
+        // Experiment: `CAM_DIAG_POOL=BYTES,COUNT[:BYTES,COUNT...]` sets the pools of the plain graph (two-frame HDR frames
+        // are larger than the processor's outputs, so they want their own pool).
+        let pools: Vec<hdal::MemPool> = std::env::var("CAM_DIAG_POOL")
+            .unwrap_or_default()
+            .split(':')
+            .filter_map(|p| {
+                let (a, b) = p.split_once(',')?;
+                Some(hdal::MemPool {
+                    blk_size: a.parse().ok()?,
+                    blk_cnt: b.parse().ok()?,
+                })
+            })
+            .collect();
+        media_config.plain_pools = pools;
+    }
+    let mut plan: Vec<_> = d.retunes.iter().map(|(at, m)| (*at, *m, None)).collect();
+    let mut sets = d.sets.clone();
+    sets.sort_by_key(|(at, _)| *at);
+    let mut settings = owner.as_ref().map(|o| o.store.settings().clone());
+    for (at, pairs) in &sets {
+        match settings.as_ref().map(|s| s.changed_by(pairs)) {
+            Some(Ok(next)) => {
+                plan.push((*at, next.main_stream(), Some(next.graph_wish())));
+                settings = Some(next);
+            }
+            Some(Err(e)) => eprintln!("diagnostic: --set {at}: {e}; skipped"),
+            None => {}
+        }
+    }
+    plan.sort_by_key(|(at, ..)| *at);
+    if !plan.is_empty() {
+        let media = Arc::clone(&media_tuning);
         let started = Instant::now();
         std::thread::spawn(move || {
-            for (at, main) in plan {
+            for (at, main, graph) in plan {
                 while started.elapsed() < std::time::Duration::from_secs(at) {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
-                eprintln!("diagnostic: asking for main stream {main:?}");
-                media.request_main(main);
+                eprintln!("diagnostic: asking for main stream {main:?} {graph:?}");
+                match graph {
+                    Some(graph) => media.request_video(main, graph),
+                    None => media.request_main(main),
+                }
             }
         });
     }
@@ -345,10 +484,42 @@ pub fn diagnostic_with<
     let _onvif = match (&mqtt_config, &onvif_creds) {
         (Some(c), Some(creds)) => {
             crate::runtime::production::start_time(c);
-            crate::runtime::production::start_onvif(c, creds, &media_tuning, &motion, port)
+            crate::runtime::production::start_onvif(
+                c,
+                creds,
+                &media_tuning,
+                &motion,
+                port,
+                &media_config,
+            )
         }
         _ => None,
     };
+    for (at, name) in d.goto.clone() {
+        let motion = Arc::clone(&motion);
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            while started.elapsed() < std::time::Duration::from_secs(at) {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            // The motion owner starts with the hardware thread: ask until it answers.
+            for _ in 0..120 {
+                match motion.submit(crate::mqtt::Command::Preset(name.clone())) {
+                    Ok(()) => {
+                        eprintln!("diagnostic: going to preset {name}");
+                        return;
+                    }
+                    Err(e) => {
+                        if started.elapsed() > std::time::Duration::from_secs(at + 60) {
+                            eprintln!("diagnostic: preset {name}: {e}");
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                }
+            }
+        });
+    }
     let mut mqtt_motion = Some(Arc::clone(&motion));
     let counters = std::sync::Arc::new(crate::telemetry::StreamCounters::default());
     let mut telemetry = Some(crate::runtime::production::telemetry_task(
@@ -357,7 +528,7 @@ pub fn diagnostic_with<
     ));
     let res = pipeline::stream_with_audio(
         &mut backend,
-        &PipelineConfig::e1_zoom(),
+        &media_config,
         &mut || {
             if let Some((listener, cfg)) = server_args.take() {
                 if let (Some(cfg), Some(open), Some(owner), Some(telemetry), Some(motion)) = (
@@ -469,7 +640,7 @@ impl OnHdal for Production {
             &signals::STOP,
             hdal,
             clock,
-            crate::mqtt::device::opener(),
+            crate::mqtt::device::opener(crate::ptz::pose::PATH),
         ) {
             Ok(started) => started,
             Err(e) => {

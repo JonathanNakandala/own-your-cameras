@@ -58,7 +58,8 @@ and the daemon keeps them itself ([settings.md](settings.md)).
 
 At startup the daemon homes pan/tilt and the lens once, goes to the `Default` preset if one exists (the Home
 button does the same; without one the head stays at the end stops), switches the status LED on, then announces
-`online`. Until homing succeeds the pan/tilt position is unknown and its retained states are cleared.
+`online`. A start uses the [remembered position](hardware/ptz.md#coordinates-travel-and-homing) to reach the stops
+without grinding against them; the Home button searches for them again, for a head that was turned by hand. Until homing succeeds the pan/tilt position is unknown and its retained states are cleared.
 
 ## Entities
 

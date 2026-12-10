@@ -75,23 +75,47 @@ the live readback). Failed logins count toward the stock web API's own lockout.
 ## 3D noise reduction in the video processor (`isp_3dnr`)
 
 The stock stack runs the processor with `ctrl func 03830000` and `3dnr_ref 4` (`/proc/hdal/vprc/info` [V]); `cam`
-without the setting runs `02000000` (autofocus statistics only), so no temporal noise reduction smooths the sensor
-noise before the encoder and night frames are grainy. What `libhdal` does with the bits of
+without the setting runs `02020000` (autofocus statistics and WDR; `02040000` in HDR), so no temporal noise reduction
+smooths the sensor noise before the encoder and night frames are grainy. What `libhdal` does with the bits of
 `HD_VIDEOPROC_CTRL.func` (`hd_videoproc_set`, PARAM_CTRL, 0x396e0 [D]):
 
 | HDAL bit | Kernel flow flag | Notes |
 |---|---|---|
 | `0x00010000` | `0x08` | 3D noise reduction; the only bit that reads `ref_path_3dnr` |
-| `0x00020000` | `0x01` | set by stock |
-| `0x00040000` | `0x02` | not set by stock |
-| `0x00080000` | `0x04` | not set by stock |
+| `0x00020000` | `0x01` | `FUNC_WDR`, set by stock (measured below) |
+| `0x00040000` | `0x02` | `FUNC_SHDR`, not set by stock |
+| `0x00080000` | `0x04` | `FUNC_DEFOG`, not set by stock |
 | `0x00400000` | `0xc0` | not set by stock |
-| `0x00800000` | `0x80` | set by stock |
+| `0x00800000` | `0x80` | `FUNC_COLORNR`, set by stock (measured below) |
 | `0x02000000` | `0x100` | autofocus statistics (`HD_VIDEOPROC_FUNC_AF`) |
-| `0x01000000` | `0x200` | set by stock |
+| `0x01000000` | `0x200` | `FUNC_3DNR_STA`, set by stock |
 | `0x04000000` | `0x800` | not set by stock |
 
-The strings of the kernel flow module name the functions but not which bit is which; `cam` sets the bits stock sets.
+The names are those of the SDK header (`hd_videoprocess.h` in the `opennovatek` repository). Whenever noise
+reduction is on, `cam` sets WDR, colour noise reduction and the statistics bit, as stock does. Without it, WDR is set
+except in HDR (measured below).
+
+### What WDR and colour noise reduction do [V]
+
+One camera, one view (a bright window and a dim kitchen), daylight, 2592x1944 H.265 CBR 6000 kbit/s at 10 fps, each
+bit switched on its own by a live graph rebuild. Shadow = median luma of the dim corner; noise = median temporal
+standard deviation there; detail = mean Laplacian of a wooden floor.
+
+| 3D noise reduction | WDR | ColorNR | Shadow | Noise | Detail |
+|---|---|---|---|---|---|
+| on | on | on | 49, 50 (two runs) | 1.06 | 5.1 |
+| on | off | on | 39 | 0.97 | 5.3 |
+| on | on | off | 49 | 1.07 | 5.2 |
+| on | off | off | 40 | 1.00 | 5.3 |
+| off | off | off | 38, 41 | 2.7, 2.9 | 4.4 |
+| off | on | off | 50 | 3.0 | 4.5 |
+| off | off | on | 42 | 3.0 | 4.5 |
+
+WDR lifts the shadows by about 10 levels in 255, with or without noise reduction, at little cost; it did nothing for
+the blown-out window (that takes HDR). In HDR without noise reduction it also lifted the shadows (45 to 54) but cost
+more grain (3.7 to 4.4) and some detail (3.5 to 3.0). ColorNR made no measurable difference to luma or chroma noise in
+daylight; night was not tested.
+
 Other decoded values [D]:
 
 - `ref_path_3dnr` is a processor output path id; the driver uses its low byte minus one, so `HD_VIDEOPROC_0_OUT_n`
@@ -152,4 +176,5 @@ from 2592x1944 is refused (it would break the size match and stall every output)
 
 See `settings.md` (`isp_3dnr`) and `recovery.md` (the trial marker): a graph the processor does not accept stalls
 every output and a stalled stream resets the camera, so a start with the setting on writes `/mnt/para/cam-3dnr.trial`
-first and deletes it after 180 s of both streams delivering; a start that finds it runs the plain graph.
+first and deletes it after 180 s of both streams delivering; after two starts that did not get there, the next
+runs the plain graph.

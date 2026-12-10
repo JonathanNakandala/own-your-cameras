@@ -33,6 +33,11 @@ pub struct PipelineConfig {
     /// pool of identical blocks cannot serve it: the raw capture frames and the compressed reference frames
     /// would take every block and leave none for the sub stream and the snapshots.
     pub denoise_pools: Vec<MemPool>,
+    /// Experiment only (`CAM_DIAG_POOL`): the pools of the plain graph, when not empty, in place of the one capture pool.
+    pub plain_pools: Vec<MemPool>,
+    /// The memory pools of the HDR graph: its two-plane raw input would take every block of a shared pool and leave
+    /// the processor none for its outputs.
+    pub hdr_pools: Vec<MemPool>,
 }
 
 /// Main-stream parameters that may change while the graph runs. The GOP follows the frame rate (one
@@ -50,6 +55,8 @@ pub struct MainStream {
     pub gdr: bool,
     /// Each frame cut into slices of [`SLICE_ROWS`] macroblock rows: a lost packet damages its slice only.
     pub slices: bool,
+    /// Rate control and picture quality of the encoder (constant bitrate and the driver's defaults unless set).
+    pub tuning: hdal::enc::Tuning,
 }
 
 /// Macroblock rows per slice with slice split on: 16 slices a frame at 2592x1944, 12 at 1920x1440, 8 at 1280x960.
@@ -60,6 +67,23 @@ pub const SLICE_ROWS: u32 = 8;
 /// With gradual decoder refresh the encoder still makes a full key frame this often (seconds): the encoder takes no
 /// interval of 0 (`HD_RESULT -2` [V]), and recorders that cut at key frames need some.
 pub const GDR_GOP_SECONDS: u32 = 8;
+/// The graph without 3D noise reduction gives every processor output one pool of four sensor-size buffers, and a
+/// main stream wider than this above [`PLAIN_MAX_FPS`] keeps them all busy until the sub stream stops [V].
+const PLAIN_UNCAPPED_WIDTH: u32 = 1280;
+pub const PLAIN_MAX_FPS: u32 = 15;
+
+/// `spec` as the plain graph can run it: [`PLAIN_MAX_FPS`] at most for a wide main stream.
+fn plain_graph_main(spec: EncSpec) -> EncSpec {
+    if spec.dim.w <= PLAIN_UNCAPPED_WIDTH || spec.fps <= PLAIN_MAX_FPS {
+        return spec;
+    }
+    MainStream {
+        fps: PLAIN_MAX_FPS,
+        ..MainStream::of(&spec)
+    }
+    .spec()
+}
+
 /// Key frames asked for on behalf of joining viewers are at least this far apart.
 const KEY_REQUEST_GAP_MS: u64 = 1000;
 
@@ -87,6 +111,7 @@ impl MainStream {
             slice_rows: self
                 .slices
                 .then(|| (SLICE_ROWS * Codec::H264.row_px()).div_ceil(self.codec.row_px())),
+            tuning: self.tuning,
         }
     }
 
@@ -98,6 +123,7 @@ impl MainStream {
             fps: spec.fps,
             gdr: spec.gdr.is_some(),
             slices: spec.slice_rows.is_some(),
+            tuning: spec.tuning,
         }
     }
 }
@@ -107,9 +133,41 @@ impl MainStream {
 pub struct MediaTuning {
     pub audio: Option<Tuning>,
     pub main: Option<MainStream>,
-    /// Startup only: build the graph with 3D noise reduction (the main encoder on the processor's
-    /// reference path). Ignored unless the main stream is the full sensor frame; never a live request.
-    pub denoise: Option<bool>,
+    /// The features the user wants the graph built with. A change that gives another [`Shape`] rebuilds it.
+    pub graph: Option<GraphWish>,
+}
+
+/// The features the video graph is asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GraphWish {
+    /// Two-frame HDR.
+    pub hdr: bool,
+    /// The video processor's 3D noise reduction.
+    pub denoise: bool,
+    /// The sensor's lines go straight into the video processor, so no raw frames take up memory.
+    pub direct: bool,
+}
+
+/// The features a graph is built with: what of a [`GraphWish`] can run together with the main stream's size.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Shape {
+    pub hdr: bool,
+    pub denoise: bool,
+    pub direct: bool,
+}
+
+impl GraphWish {
+    /// 3D noise reduction needs the full-size main stream (its reference frame must be the processor's input size,
+    /// and the main encoder cannot scale). With HDR on top, the processor cannot keep up with the sensor line by
+    /// line, so that pair runs without direct capture (`docs/hardware/direct-mode.md`).
+    pub fn shape(self, full_size_main: bool) -> Shape {
+        let denoise = self.denoise && full_size_main;
+        Shape {
+            hdr: self.hdr,
+            denoise,
+            direct: self.direct && !(self.hdr && denoise),
+        }
+    }
 }
 
 /// What runs after startup or a request. `refused` says why the requested values are not the applied ones.
@@ -122,6 +180,9 @@ pub enum Tuned {
     Main {
         applied: MainStream,
         refused: Option<Error>,
+        /// The report is about the stream the camera started with: whatever replaced the persisted values
+        /// there runs now but is not saved over them.
+        at_start: bool,
         /// How long the main path was stopped (0 at startup).
         restart_ms: u64,
     },
@@ -142,8 +203,22 @@ pub trait Tuner {
     }
     /// The JPEG (or why there is none) for everyone waiting.
     fn snapshot_done(&mut self, _result: Result<Vec<u8>, String>) {}
-    /// A graph built with 3D noise reduction delivered both streams for [`TRIAL_PROVEN_MS`]: the trial is over.
-    fn denoise_proven(&mut self) {}
+    /// Asked before a graph is built (and again for every request): which of the wished features may run. A feature
+    /// that is on trial is recorded here, so that a graph which takes the camera down is not built for ever
+    /// (`crate::denoise`). `full_size_main` says whether 3D noise reduction would be used at all.
+    fn allow(&mut self, wish: GraphWish, _full_size_main: bool) -> GraphWish {
+        wish
+    }
+    /// The running graph delivered both streams for [`TRIAL_PROVEN_MS`]: what it has on trial has proven itself.
+    fn proven(&mut self) {}
+    /// A live switch built a new graph and it streams: the ISP started over, so its owner applies the picture
+    /// settings (orientation first of all) again.
+    fn graph_rebuilt(&mut self) {}
+    /// Whether the graph has a feature on trial, to be told through [`Tuner::proven`] once the streams have
+    /// delivered long enough.
+    fn on_trial(&mut self) -> bool {
+        false
+    }
     /// A viewer joined the main stream and waits for a key frame. Read (and cleared) only while the main stream
     /// uses gradual decoder refresh, whose key frames are rare.
     fn key_frame_wanted(&mut self) -> bool {
@@ -203,7 +278,127 @@ fn denoise_pools() -> Vec<MemPool> {
     ]
 }
 
+/// The HDR graph's pools as measured on the camera (`docs/hardware/wdr-and-lens-correction.md`): two compressed
+/// two-plane raw frames, three outputs of the 1920x1440 main stream and two of the sub stream and the snapshots,
+/// 33.6 MB with the encoder ring in an area of 47.5 MiB. In the order that was measured; without direct capture the
+/// main output cannot be bigger than 1920x1440 ([`hdr_graph_main`]).
+fn hdr_pools() -> Vec<MemPool> {
+    vec![
+        MemPool {
+            blk_size: 8_600_000,
+            blk_cnt: 2,
+        },
+        MemPool {
+            blk_size: 4_200_000,
+            blk_cnt: 3,
+        },
+        MemPool {
+            blk_size: 1_900_000,
+            blk_cnt: 2,
+        },
+    ]
+}
+
+/// The pools of HDR with 3D noise reduction, which runs without direct capture (the processor cannot keep up with the
+/// sensor line by line, `docs/hardware/direct-mode.md`) and so holds two two-plane raw frames (7.57 and 3.84 MB a
+/// frame) beside the two compressed reference frames and the sub stream. It leaves about 180 kB of the area free, and
+/// only without the snapshot path and with a smaller main encoder ring.
+fn hdr_denoise_pools() -> Vec<MemPool> {
+    [(480_000, 2), (3_850_000, 2), (5_680_000, 2), (7_580_000, 2)]
+        .map(|(blk_size, blk_cnt)| MemPool { blk_size, blk_cnt })
+        .to_vec()
+}
+
+/// What the main stream of HDR with 3D noise reduction can be: the rate the buffers sustain, and a bitrate its
+/// smaller ring is sized for.
+pub const HDR_DENOISE_MAX_FPS: u32 = 10;
+const HDR_DENOISE_MAX_BITRATE: u32 = 6_144_000;
+/// The sensor's rate in that graph. The processor takes only about 20 frames a second there, and the output frame
+/// rates are ratios of the sensor's: at 30 the missed frames came off the top, and 10 fps came out as 6.7.
+const HDR_DENOISE_SENSOR_FPS: u32 = 20;
+/// The main encoder ring of that graph (the driver wants at least 1500 ms).
+const HDR_DENOISE_RING_MS: u32 = 1600;
+
+/// `spec` as HDR with 3D noise reduction can run it.
+fn hdr_denoise_main(spec: EncSpec) -> EncSpec {
+    if spec.fps <= HDR_DENOISE_MAX_FPS && spec.bitrate_bps <= HDR_DENOISE_MAX_BITRATE {
+        return spec;
+    }
+    let main = MainStream::of(&spec);
+    MainStream {
+        fps: main.fps.min(HDR_DENOISE_MAX_FPS),
+        bitrate_bps: main.bitrate_bps.min(HDR_DENOISE_MAX_BITRATE),
+        ..main
+    }
+    .spec()
+}
+
+/// The pools of a graph in direct mode (`docs/hardware/direct-mode.md`), made from those of the normal one. No raw
+/// frames are written, so their pool goes: the biggest one with 3D noise reduction (two 6.4 MB frames) and with HDR
+/// (two 8.6 MB two-plane frames). The capture still asks for a few 14 kB blocks, which get a pool of their own so
+/// they do not each occupy a block meant for a picture. The graph with neither has one pool of full frames, which
+/// becomes three of them for the processor's output beside the small pictures'.
+fn direct_pools(normal: &[MemPool], denoise: bool, hdr: bool) -> Vec<MemPool> {
+    let small = MemPool {
+        blk_size: 16_384,
+        blk_cnt: 4,
+    };
+    let mut pools = vec![small];
+    if hdr || denoise {
+        let raw = normal.iter().map(|p| p.blk_size).max().unwrap_or(0);
+        pools.extend(normal.iter().copied().filter(|p| p.blk_size != raw));
+        if hdr {
+            // The room the raw frames leave holds a full-size main output: its blocks (the biggest left) grow.
+            if let Some(main) = pools.iter_mut().max_by_key(|p| p.blk_size) {
+                main.blk_size = FULL_YUV_BYTES;
+            }
+        }
+    } else {
+        pools.extend(denoise_pools().into_iter().take(2));
+        pools.extend(normal.iter().map(|p| MemPool { blk_cnt: 3, ..*p }));
+    }
+    pools
+}
+
+/// One full-size picture out of the processor: 2592x1944, 12 bits a pixel.
+const FULL_YUV_BYTES: u32 = 2592 * 1944 * 3 / 2;
+/// The HDR graph makes one picture from two sensor frames: half the sensor's rate.
+pub const HDR_MAX_FPS: u32 = 15;
+
+/// The widest main stream of the HDR graph: the full frame with direct capture, which frees the memory for it.
+fn hdr_max_width(direct: bool) -> u32 {
+    MAIN_SIZES[if direct { 0 } else { 1 }].w
+}
+
+/// `spec` as the HDR graph can run it: at most [`hdr_max_width`] and [`HDR_MAX_FPS`].
+fn hdr_graph_main(spec: EncSpec, direct: bool) -> EncSpec {
+    let widest = hdr_max_width(direct);
+    if spec.dim.w <= widest && spec.fps <= HDR_MAX_FPS {
+        return spec;
+    }
+    MainStream {
+        dim: if spec.dim.w > widest {
+            MAIN_SIZES[1]
+        } else {
+            spec.dim
+        },
+        fps: spec.fps.min(HDR_MAX_FPS),
+        ..MainStream::of(&spec)
+    }
+    .spec()
+}
+
 impl PipelineConfig {
+    /// The same graph with the sub stream encoded as `codec` under `mode` (its size, frame rate and bitrate stay
+    /// stock's; the bitrate is the target of a variable rate control).
+    pub fn with_sub(mut self, codec: Codec, mode: hdal::enc::RateMode) -> Self {
+        for spec in [&mut self.streams[1], &mut self.envelopes[1]] {
+            spec.codec = codec;
+            spec.tuning.mode = mode;
+        }
+        self
+    }
+
     /// The vendor's encoders (`0_0_enc.cfg`, `0_1_enc.cfg`) without its 16:9 crop: main 1920×1440@15
     /// 1024 kbps (the full 4:3 frame, scaled), sub 640×480@10 512 kbps, one-second GOPs, from the full
     /// 2592×1944@30 sensor frame.
@@ -223,6 +418,7 @@ impl PipelineConfig {
             src_fps: None,
             gdr: None,
             slice_rows: None,
+            tuning: hdal::enc::Tuning::default(),
         };
         let sub = EncSpec {
             codec: Codec::H264,
@@ -233,6 +429,7 @@ impl PipelineConfig {
             src_fps: None,
             gdr: None,
             slice_rows: None,
+            tuning: hdal::enc::Tuning::default(),
         };
         Self {
             cap,
@@ -247,6 +444,8 @@ impl PipelineConfig {
             ],
             snapshot: Some(MAIN_SIZES[2]),
             denoise_pools: denoise_pools(),
+            plain_pools: Vec::new(),
+            hdr_pools: hdr_pools(),
         }
     }
 }
@@ -325,6 +524,10 @@ struct Graph {
     /// 3D noise reduction is on: proc output 0 is the compressed reference path and the main encoder
     /// reads it, so the main stream stays the full sensor frame.
     denoise: bool,
+    /// The two-frame HDR graph: its own pools, and a main stream of at most 1920x1440 at 15 fps.
+    hdr: bool,
+    /// Built in direct mode ([`hdal::set_direct`]), which the teardown order depends on.
+    direct: bool,
     cap_dim: Dim,
     cap_fps: u32,
 }
@@ -348,7 +551,7 @@ impl Graph {
         hw: &mut B,
         cfg: &PipelineConfig,
         main: Option<&EncSpec>,
-        denoise: bool,
+        shape: Shape,
         keep_going: &mut dyn FnMut() -> bool,
     ) -> Result<bool, Error> {
         // Record each successful acquisition before observing cancellation again.
@@ -367,9 +570,78 @@ impl Graph {
         }
         // The reference frame must be the processor's input size and the main encoder cannot scale, so
         // only a full-size main stream can have it; anything else runs the plain graph.
-        let denoise = denoise && streams[0].dim == cfg.cap.dim;
+        let Shape { hdr, direct, .. } = shape;
+        let denoise = shape.denoise && streams[0].dim == cfg.cap.dim;
+        self.hdr = hdr;
+        self.direct = direct;
+        // The capture mode and the way it feeds the processor are global to the driver library. A sensor mode the
+        // diagnostic asked for (`--sensor`) is left alone.
+        if hdr {
+            hdal::set_sensor_override(Some(hdal::SensorOverride::HDR));
+        } else if hdal::sensor_override() == Some(hdal::SensorOverride::HDR) {
+            hdal::set_sensor_override(None);
+        }
+        hdal::set_direct(direct);
+        let both = hdr && denoise;
+        hdal::set_encoder_ring_ms(if both {
+            HDR_DENOISE_RING_MS
+        } else {
+            hdal::ENCODER_RING_DEFAULT_MS
+        });
+        if both {
+            eprintln!("direct capture: off while HDR runs with 3D noise reduction");
+            let capped = hdr_denoise_main(streams[0]);
+            if capped != streams[0] {
+                eprintln!(
+                    "main stream: HDR with 3D noise reduction runs at most {HDR_DENOISE_MAX_FPS} fps and {} kbit/s; running {} fps {} kbit/s",
+                    HDR_DENOISE_MAX_BITRATE / 1000,
+                    capped.fps,
+                    capped.bitrate_bps / 1000
+                );
+                streams[0] = capped;
+            }
+        } else if hdr {
+            let capped = hdr_graph_main(streams[0], self.direct);
+            if capped != streams[0] {
+                eprintln!(
+                    "main stream: HDR runs at most {} wide and {HDR_MAX_FPS} fps; running {}x{} {} fps",
+                    hdr_max_width(self.direct),
+                    capped.dim.w,
+                    capped.dim.h,
+                    capped.fps
+                );
+                streams[0] = capped;
+            }
+        } else if !denoise && main.is_some() {
+            let capped = plain_graph_main(streams[0]);
+            if capped != streams[0] {
+                eprintln!(
+                    "main stream: {} fps needs 3D noise reduction at this size; running {} fps",
+                    streams[0].fps, capped.fps
+                );
+                streams[0] = capped;
+            }
+        }
         let single = [cfg.cap.pool];
-        let pools: &[MemPool] = if denoise { &cfg.denoise_pools } else { &single };
+        let both_pools = hdr_denoise_pools();
+        let pools: &[MemPool] = if both {
+            &both_pools
+        } else if hdr {
+            &cfg.hdr_pools
+        } else if denoise {
+            &cfg.denoise_pools
+        } else if !cfg.plain_pools.is_empty() {
+            &cfg.plain_pools
+        } else {
+            &single
+        };
+        let resized;
+        let pools = if self.direct {
+            resized = direct_pools(pools, denoise, hdr);
+            &resized[..]
+        } else {
+            pools
+        };
         step!(hw.common_init());
         self.common = true;
         step!(hw.common_mem_init(pools));
@@ -386,17 +658,22 @@ impl Graph {
         step!(hw.videocap_set_sensor(ctrl, &cfg.cap.sensor));
         let io = step!(hw.videocap_open_io());
         self.cap_io = Some(io);
-        step!(hw.videocap_set_in(io, cfg.cap.dim, cfg.cap.fps));
+        let sensor_fps = if both {
+            HDR_DENOISE_SENSOR_FPS
+        } else {
+            cfg.cap.fps
+        };
+        step!(hw.videocap_set_in(io, cfg.cap.dim, sensor_fps));
         step!(hw.videocap_set_out(io, cfg.cap.dim, 0));
 
         let pctrl = step!(hw.videoproc_open_ctrl());
         self.proc_ctrl = Some(pctrl);
         if denoise {
-            streams[0].src_fps = Some(cfg.cap.fps);
+            streams[0].src_fps = Some(sensor_fps);
         }
         self.denoise = denoise;
         self.cap_dim = cfg.cap.dim;
-        self.cap_fps = cfg.cap.fps;
+        self.cap_fps = sensor_fps;
         step!(hw.videoproc_set_dev_config(pctrl, cfg.cap.dim, denoise));
         for i in 0..streams.len() {
             let s = streams[i];
@@ -426,7 +703,11 @@ impl Graph {
             if !keep_going() {
                 return Ok(false);
             }
-            match hw.videoenc_configure(e, &s, &cfg.envelopes[i]) {
+            let mut envelope = cfg.envelopes[i];
+            if i == 0 && both {
+                envelope.bitrate_bps = HDR_DENOISE_MAX_BITRATE;
+            }
+            match hw.videoenc_configure(e, &s, &envelope) {
                 Err(err) if i == 0 && !denoise && streams[0] != cfg.streams[0] => {
                     self.main_refused = Some(err);
                     streams[0] = cfg.streams[0];
@@ -444,8 +725,12 @@ impl Graph {
             step!(hw.bind_proc_enc(i, i));
             self.enc_bound.push(i);
         }
-        // A snapshot path the driver refuses costs snapshots, never video.
-        if let Some(dim) = cfg.snapshot {
+        // A snapshot path the driver refuses costs snapshots, never video. HDR with noise reduction has no memory
+        // for one.
+        if both {
+            eprintln!("snapshot: off while HDR runs with 3D noise reduction");
+        }
+        if let Some(dim) = cfg.snapshot.filter(|_| !both) {
             if !keep_going() {
                 return Ok(false);
             }
@@ -587,6 +872,15 @@ impl Graph {
         Ok(refused)
     }
 
+    /// The features it runs.
+    fn shape(&self) -> Shape {
+        Shape {
+            hdr: self.hdr,
+            denoise: self.denoise,
+            direct: self.direct,
+        }
+    }
+
     /// Reverse of `build`, only for what was done. Failures are collected; they never stop the unwind.
     fn teardown<B: Backend + EncBackend>(mut self, hw: &mut B) -> Vec<Error> {
         let mut errs = Vec::new();
@@ -595,7 +889,11 @@ impl Graph {
                 errs.push(e);
             }
         };
-        if let (true, Some(io)) = (self.cap_started, self.cap_io) {
+        // The capture stops first, so nothing is produced into a stopped consumer; in direct mode the driver wants the
+        // processor stopped before it.
+        let direct = self.direct;
+        let cap = self.cap_io.filter(|_| self.cap_started);
+        if let Some(io) = cap.filter(|_| !direct) {
             note(hw.videocap_stop(io));
         }
         let jpeg = std::mem::take(&mut self.jpeg);
@@ -604,6 +902,9 @@ impl Graph {
         }
         for p in self.proc_started.drain(..) {
             note(hw.videoproc_stop(p));
+        }
+        if let Some(io) = cap.filter(|_| direct) {
+            note(hw.videocap_stop(io));
         }
         if let (true, Some(e)) = (jpeg.running, jpeg.enc) {
             note(hw.videoenc_stop(e));
@@ -684,7 +985,7 @@ where
     };
     let mut g = Graph::default();
     let ran = (|| {
-        g.build(hw, cfg, None, false, &mut || true)?;
+        g.build(hw, cfg, None, Shape::default(), &mut || true)?;
         let start = hw.now_ms();
         let end = start + u64::from(seconds) * 1000;
         let paths = g.enc.clone();
@@ -731,7 +1032,7 @@ where
     };
     let mut g = Graph::default();
     let ran = (|| {
-        if !g.build(hw, cfg, None, false, keep_going)? {
+        if !g.build(hw, cfg, None, Shape::default(), keep_going)? {
             return Ok(());
         }
         let paths = g.enc.clone();
@@ -841,225 +1142,298 @@ where
     let (mut speaker_last, mut burst_pushed, mut burst_dropped) = (0u64, 0u64, 0u64);
     let (mut cap, mut out) = (false, false);
     let initial = tuner.initial();
+    // What the user asks for, as opposed to what the running graph makes of it.
+    let mut wish = initial.graph.unwrap_or_default();
+    let mut wanted = initial.main;
+    let mut audio = initial.audio;
+    let full_size =
+        |main: Option<MainStream>| main.map_or(cfg.streams[0].dim, |m| m.dim) == cfg.cap.dim;
+    let mut rebuilding_since: Option<u64> = None;
     let ran = (|| {
-        let main = initial.main.map(|m| m.spec());
-        if !g.build(
-            hw,
-            cfg,
-            main.as_ref(),
-            initial.denoise == Some(true),
-            keep_going,
-        )? || !keep_going()
-        {
-            return Ok(());
-        }
-        if let Some(applied) = g.main {
-            tuner.report(Tuned::Main {
-                applied: MainStream::of(&applied),
-                refused: g.main_refused.take(),
-                restart_ms: 0,
+        // One turn per graph: a request that needs another shape tears the graph down and builds it again here, with
+        // the services that use the media thread left running.
+        'graph: loop {
+            let full = full_size(wanted);
+            let shape = tuner.allow(wish, full).shape(full);
+            let main = wanted.map(|m| m.spec());
+            if !g.build(hw, cfg, main.as_ref(), shape, keep_going)? || !keep_going() {
+                return Ok(());
+            }
+            if let Some(applied) = g.main {
+                tuner.report(Tuned::Main {
+                    applied: MainStream::of(&applied),
+                    refused: g.main_refused.take(),
+                    at_start: true,
+                    restart_ms: 0,
+                });
+            }
+            let mut tuning = audio.unwrap_or_else(Tuning::stock);
+            let mut refused = None;
+            if let Err(e) = hw.audio_out_start(tuning.speaker_volume) {
+                if tuning.speaker_volume == Tuning::stock().speaker_volume {
+                    return Err(e);
+                }
+                refused = Some(e);
+                tuning.speaker_volume = Tuning::stock().speaker_volume;
+                hw.audio_out_start(tuning.speaker_volume)?;
+            }
+            out = true;
+            if !keep_going() {
+                return Ok(());
+            }
+            if let Err(e) = hw.audio_cap_start(&tuning) {
+                let stock = Tuning {
+                    speaker_volume: tuning.speaker_volume,
+                    ..Tuning::stock()
+                };
+                if tuning == stock {
+                    return Err(e);
+                }
+                refused = Some(e);
+                tuning = stock;
+                hw.audio_cap_start(&tuning)?;
+            }
+            cap = true;
+            tuner.report(Tuned::Audio {
+                applied: tuning,
+                refused,
             });
-        }
-        let mut tuning = initial.audio.unwrap_or_else(Tuning::stock);
-        let mut refused = None;
-        if let Err(e) = hw.audio_out_start(tuning.speaker_volume) {
-            if tuning.speaker_volume == Tuning::stock().speaker_volume {
-                return Err(e);
+            if !keep_going() {
+                return Ok(());
             }
-            refused = Some(e);
-            tuning.speaker_volume = Tuning::stock().speaker_volume;
-            hw.audio_out_start(tuning.speaker_volume)?;
-        }
-        out = true;
-        if !keep_going() {
-            return Ok(());
-        }
-        if let Err(e) = hw.audio_cap_start(&tuning) {
-            let stock = Tuning {
-                speaker_volume: tuning.speaker_volume,
-                ..Tuning::stock()
-            };
-            if tuning == stock {
-                return Err(e);
-            }
-            refused = Some(e);
-            tuning = stock;
-            hw.audio_cap_start(&tuning)?;
-        }
-        cap = true;
-        tuner.report(Tuned::Audio {
-            applied: tuning,
-            refused,
-        });
-        if !keep_going() {
-            return Ok(());
-        }
-        on_ready();
-        // A main stream other than stock, at startup or after a change, is on probation: the stream
-        // it replaced comes back if either stream goes silent.
-        let start = hw.now_ms();
-        let mut last = [start; 2];
-        let mut probation = g
-            .main
-            .filter(|m| *m != cfg.streams[0])
-            .map(|_| (start, cfg.streams[0]));
-        // The snapshot encoder is polled on its own: whatever goes wrong with it costs snapshots only.
-        let mut jpeg = match g.start_jpeg(hw) {
-            Ok(e) => Some(e),
-            Err(e) => {
-                eprintln!("snapshot: path did not start: {e}");
-                None
-            }
-        };
-        let mut snapshot_until: Option<u64> = None;
-        // A graph with 3D noise reduction is on trial until both streams have delivered for a while.
-        let mut trial = g.denoise.then_some(start);
-        let mut last_key_request: Option<u64> = None;
-        while keep_going() {
-            if let Some(e) = jpeg {
-                match hw.videoenc_recv(&[e], 0) {
-                    // The next picture serves everyone waiting; the others are dropped.
-                    Ok(pictures) => {
-                        if let Some(f) = pictures.into_iter().last()
-                            && snapshot_until.take().is_some()
-                        {
-                            tuner.snapshot_done(Ok(f.data));
-                        }
-                    }
-                    Err(err) => {
-                        eprintln!("snapshot: encoder failed, snapshots off: {err}");
-                        jpeg = None;
-                        if snapshot_until.take().is_some() {
-                            tuner.snapshot_done(Err(format!("snapshot: {err}")));
-                        }
-                    }
-                }
-            }
-            for f in hw.videoenc_recv(&g.enc, 10)? {
-                if let Some(t) = last.get_mut(f.stream) {
-                    *t = hw.now_ms();
-                }
-                on_video(f);
-            }
-            if snapshot_until.is_none() && tuner.snapshot_wanted() {
-                if jpeg.is_some() {
-                    snapshot_until = Some(hw.now_ms() + SNAPSHOT_WAIT_MS);
-                } else {
-                    tuner.snapshot_done(Err("snapshot: no snapshot encoder".into()));
-                }
-            } else if snapshot_until.is_some_and(|until| hw.now_ms() > until) {
-                snapshot_until = None;
-                eprintln!("snapshot: no picture in {SNAPSHOT_WAIT_MS} ms");
-                tuner.snapshot_done(Err("snapshot: the encoder delivered no picture".into()));
-            }
-            if let Some((since, fallback)) = probation {
-                let now = hw.now_ms();
-                let silent = last
-                    .iter()
-                    .any(|t| now.saturating_sub((*t).max(since)) > STALL_REVERT_MS);
-                if silent {
-                    let started = hw.now_ms();
-                    let refused = g.retune_main(hw, &fallback)?;
-                    probation = None;
-                    last = [hw.now_ms(); 2];
-                    tuner.report(Tuned::Main {
-                        applied: MainStream::of(&g.main.unwrap_or(fallback)),
-                        refused: Some(refused.unwrap_or(Error {
-                            step: Step::VideoencRecv,
-                            code: STALLED,
-                        })),
-                        restart_ms: hw.now_ms() - started,
-                    });
-                } else if now.saturating_sub(since) > PROBATION_MS {
-                    probation = None;
-                }
-            }
-            if let Some(since) = trial {
-                let now = hw.now_ms();
-                if last
-                    .iter()
-                    .any(|t| now.saturating_sub(*t) > STALL_REVERT_MS)
-                {
-                    trial = Some(now);
-                } else if now.saturating_sub(since) >= TRIAL_PROVEN_MS {
-                    tuner.denoise_proven();
-                    trial = None;
-                }
-            }
-            if g.main.is_some_and(|m| m.gdr.is_some())
-                && last_key_request
-                    .is_none_or(|at| hw.now_ms().saturating_sub(at) >= KEY_REQUEST_GAP_MS)
-                && tuner.key_frame_wanted()
-            {
-                last_key_request = Some(hw.now_ms());
-                g.force_main_key(hw)?;
-            }
-            if let Some(request) = tuner.next() {
-                if let Some(want) = request.audio {
-                    tuning = retune_audio(hw, tuning, want, &mut cap, tuner)?;
-                }
-                if let Some(want) = request.main
-                    && g.main.map(|m| MainStream::of(&m)) != Some(want)
-                {
-                    let started = hw.now_ms();
-                    let previous = g.main.unwrap_or(cfg.streams[0]);
-                    let refused = g.retune_main(hw, &want.spec())?;
-                    if refused.is_none() {
-                        probation = Some((hw.now_ms(), previous));
-                        last = [hw.now_ms(); 2];
-                    }
-                    tuner.report(Tuned::Main {
-                        applied: MainStream::of(&g.main.unwrap_or(cfg.streams[0])),
-                        refused,
-                        restart_ms: hw.now_ms() - started,
-                    });
-                }
-            }
-            // Raw frames arrive every 21.3 ms, faster than a loop turn can take: drain what the driver's
-            // ten-frame ring holds, or it overruns and drops whole stretches of microphone audio.
-            for _ in 0..AUDIO_BLOCKS_PER_TURN {
-                let Some(f) = hw.audio_cap_recv()? else { break };
-                report.mic_frames += 1;
-                report.mic_samples += f.samples.len() as u64;
-                tuner.hear(crate::ptz::homing::level_dbfs(&f.samples));
-                on_audio(f);
-            }
-            // The talkback mixer emits a 20 ms block whenever its clock is due; take every due block.
-            for _ in 0..AUDIO_BLOCKS_PER_TURN {
-                let Some(pcm) = next_pcm() else { break };
-                speaker.extend(pcm);
-                speaker_last = hw.now_ms();
-            }
-            // The driver plays whole 1,024-sample frames: shorter pushes lose samples at every frame
-            // boundary. A burst's last partial frame is padded once the mixer has gone quiet.
-            if !speaker.len().is_multiple_of(SPEAKER_FRAME)
-                && hw.now_ms().saturating_sub(speaker_last) > 40
-            {
-                speaker.resize(speaker.len().next_multiple_of(SPEAKER_FRAME), 0);
-            }
-            while speaker.len() >= SPEAKER_FRAME {
-                if !hw.audio_out_push(&speaker[..SPEAKER_FRAME])? {
-                    break;
-                }
-                report.speaker_samples += SPEAKER_FRAME as u64;
-                burst_pushed += SPEAKER_FRAME as u64;
-                speaker.drain(..SPEAKER_FRAME);
-            }
-            // A full hardware buffer keeps at most 200 ms waiting; older samples are dropped.
-            let excess = speaker.len().saturating_sub(SPEAKER_BACKLOG);
-            if excess > 0 {
-                speaker.drain(..excess);
-                report.speaker_dropped_samples += excess as u64;
-                burst_dropped += excess as u64;
-            }
-            if burst_pushed + burst_dropped > 0 && hw.now_ms().saturating_sub(speaker_last) > 1000 {
+            if let Some(since) = rebuilding_since.take() {
                 eprintln!(
-                    "speaker: burst ended played_ms={} dropped_ms={}",
-                    burst_pushed / 48,
-                    burst_dropped / 48
+                    "rebuild: streaming again {} ms after the request",
+                    hw.now_ms() - since
                 );
-                (burst_pushed, burst_dropped) = (0, 0);
+                tuner.graph_rebuilt();
             }
+            on_ready();
+            // A main stream other than stock, at startup or after a change, is on probation: the stream
+            // it replaced comes back if either stream goes silent.
+            let start = hw.now_ms();
+            let mut last = [start; 2];
+            let mut probation = g
+                .main
+                .filter(|m| *m != cfg.streams[0])
+                .map(|_| (start, cfg.streams[0], true));
+            // The snapshot encoder is polled on its own: whatever goes wrong with it costs snapshots only.
+            let mut jpeg = if g.hdr && g.denoise {
+                None
+            } else {
+                match g.start_jpeg(hw) {
+                    Ok(e) => Some(e),
+                    Err(e) => {
+                        eprintln!("snapshot: path did not start: {e}");
+                        None
+                    }
+                }
+            };
+            let mut snapshot_until: Option<u64> = None;
+            // A graph with 3D noise reduction or HDR is on trial until both streams have delivered for a while; so
+            // is whatever else the tuner says, such as a start that holds a feature back.
+            let mut trial = (g.denoise || g.hdr || tuner.on_trial()).then_some(start);
+            let mut last_key_request: Option<u64> = None;
+            let mut rebuild: Option<u64> = None;
+            while keep_going() {
+                if let Some(e) = jpeg {
+                    match hw.videoenc_recv(&[e], 0) {
+                        // The next picture serves everyone waiting; the others are dropped.
+                        Ok(pictures) => {
+                            if let Some(f) = pictures.into_iter().last()
+                                && snapshot_until.take().is_some()
+                            {
+                                tuner.snapshot_done(Ok(f.data));
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("snapshot: encoder failed, snapshots off: {err}");
+                            jpeg = None;
+                            if snapshot_until.take().is_some() {
+                                tuner.snapshot_done(Err(format!("snapshot: {err}")));
+                            }
+                        }
+                    }
+                }
+                for f in hw.videoenc_recv(&g.enc, 10)? {
+                    if let Some(t) = last.get_mut(f.stream) {
+                        *t = hw.now_ms();
+                    }
+                    on_video(f);
+                }
+                if snapshot_until.is_none() && tuner.snapshot_wanted() {
+                    if jpeg.is_some() {
+                        snapshot_until = Some(hw.now_ms() + SNAPSHOT_WAIT_MS);
+                    } else {
+                        tuner.snapshot_done(Err("snapshot: no snapshot encoder".into()));
+                    }
+                } else if snapshot_until.is_some_and(|until| hw.now_ms() > until) {
+                    snapshot_until = None;
+                    eprintln!("snapshot: no picture in {SNAPSHOT_WAIT_MS} ms");
+                    tuner.snapshot_done(Err("snapshot: the encoder delivered no picture".into()));
+                }
+                if let Some((since, fallback, at_start)) = probation {
+                    let now = hw.now_ms();
+                    let silent = last
+                        .iter()
+                        .any(|t| now.saturating_sub((*t).max(since)) > STALL_REVERT_MS);
+                    if silent {
+                        let started = hw.now_ms();
+                        let refused = g.retune_main(hw, &fallback)?;
+                        probation = None;
+                        last = [hw.now_ms(); 2];
+                        tuner.report(Tuned::Main {
+                            applied: MainStream::of(&g.main.unwrap_or(fallback)),
+                            refused: Some(refused.unwrap_or(Error {
+                                step: Step::VideoencRecv,
+                                code: STALLED,
+                            })),
+                            at_start,
+                            restart_ms: hw.now_ms() - started,
+                        });
+                    } else if now.saturating_sub(since) > PROBATION_MS {
+                        probation = None;
+                    }
+                }
+                if let Some(since) = trial {
+                    let now = hw.now_ms();
+                    if last
+                        .iter()
+                        .any(|t| now.saturating_sub(*t) > STALL_REVERT_MS)
+                    {
+                        trial = Some(now);
+                    } else if now.saturating_sub(since) >= TRIAL_PROVEN_MS {
+                        tuner.proven();
+                        trial = None;
+                    }
+                }
+                if g.main.is_some_and(|m| m.gdr.is_some())
+                    && last_key_request
+                        .is_none_or(|at| hw.now_ms().saturating_sub(at) >= KEY_REQUEST_GAP_MS)
+                    && tuner.key_frame_wanted()
+                {
+                    last_key_request = Some(hw.now_ms());
+                    g.force_main_key(hw)?;
+                }
+                if let Some(request) = tuner.next() {
+                    wish = request.graph.unwrap_or(wish);
+                    wanted = request.main.or(wanted);
+                    let full = full_size(wanted);
+                    if tuner.allow(wish, full).shape(full) != g.shape() {
+                        audio = request.audio.or(Some(tuning));
+                        rebuild = Some(hw.now_ms());
+                        break;
+                    }
+                    if let Some(want) = request.audio {
+                        tuning = retune_audio(hw, tuning, want, &mut cap, tuner)?;
+                    }
+                    if let Some(want) = request.main {
+                        // The plain graph runs a capped frame rate; the persisted wish stays as the user set it.
+                        let spec = if g.hdr && g.denoise {
+                            hdr_denoise_main(want.spec())
+                        } else if g.denoise {
+                            want.spec()
+                        } else if g.hdr {
+                            hdr_graph_main(want.spec(), g.direct)
+                        } else {
+                            plain_graph_main(want.spec())
+                        };
+                        if spec.fps != want.fps || spec.dim != want.dim {
+                            eprintln!(
+                                "main stream: {}x{} {} fps is not available in this graph; running {}x{} {} fps",
+                                want.dim.w, want.dim.h, want.fps, spec.dim.w, spec.dim.h, spec.fps
+                            );
+                        }
+                        let unchanged =
+                            g.main.map(|m| MainStream::of(&m)) == Some(MainStream::of(&spec));
+                        let started = hw.now_ms();
+                        let mut refused = None;
+                        if !unchanged {
+                            let previous = g.main.unwrap_or(cfg.streams[0]);
+                            refused = g.retune_main(hw, &spec)?;
+                            if refused.is_none() {
+                                probation = Some((hw.now_ms(), previous, false));
+                                last = [hw.now_ms(); 2];
+                            }
+                        }
+                        // A capped request that changes nothing is still reported, so its state shows what runs.
+                        if !unchanged || spec.fps != want.fps || spec.dim != want.dim {
+                            tuner.report(Tuned::Main {
+                                applied: MainStream::of(&g.main.unwrap_or(cfg.streams[0])),
+                                refused,
+                                at_start: false,
+                                restart_ms: hw.now_ms() - started,
+                            });
+                        }
+                    }
+                }
+                // Raw frames arrive every 21.3 ms, faster than a loop turn can take: drain what the driver's
+                // ten-frame ring holds, or it overruns and drops whole stretches of microphone audio.
+                for _ in 0..AUDIO_BLOCKS_PER_TURN {
+                    let Some(f) = hw.audio_cap_recv()? else { break };
+                    report.mic_frames += 1;
+                    report.mic_samples += f.samples.len() as u64;
+                    tuner.hear(crate::ptz::homing::level_dbfs(&f.samples));
+                    on_audio(f);
+                }
+                // The talkback mixer emits a 20 ms block whenever its clock is due; take every due block.
+                for _ in 0..AUDIO_BLOCKS_PER_TURN {
+                    let Some(pcm) = next_pcm() else { break };
+                    speaker.extend(pcm);
+                    speaker_last = hw.now_ms();
+                }
+                // The driver plays whole 1,024-sample frames: shorter pushes lose samples at every frame
+                // boundary. A burst's last partial frame is padded once the mixer has gone quiet.
+                if !speaker.len().is_multiple_of(SPEAKER_FRAME)
+                    && hw.now_ms().saturating_sub(speaker_last) > 40
+                {
+                    speaker.resize(speaker.len().next_multiple_of(SPEAKER_FRAME), 0);
+                }
+                while speaker.len() >= SPEAKER_FRAME {
+                    if !hw.audio_out_push(&speaker[..SPEAKER_FRAME])? {
+                        break;
+                    }
+                    report.speaker_samples += SPEAKER_FRAME as u64;
+                    burst_pushed += SPEAKER_FRAME as u64;
+                    speaker.drain(..SPEAKER_FRAME);
+                }
+                // A full hardware buffer keeps at most 200 ms waiting; older samples are dropped.
+                let excess = speaker.len().saturating_sub(SPEAKER_BACKLOG);
+                if excess > 0 {
+                    speaker.drain(..excess);
+                    report.speaker_dropped_samples += excess as u64;
+                    burst_dropped += excess as u64;
+                }
+                if burst_pushed + burst_dropped > 0
+                    && hw.now_ms().saturating_sub(speaker_last) > 1000
+                {
+                    eprintln!(
+                        "speaker: burst ended played_ms={} dropped_ms={}",
+                        burst_pushed / 48,
+                        burst_dropped / 48
+                    );
+                    (burst_pushed, burst_dropped) = (0, 0);
+                }
+            }
+            let Some(began) = rebuild else { break 'graph };
+            eprintln!("rebuild: tearing the graph down");
+            if cap {
+                if let Err(e) = hw.audio_cap_stop() {
+                    eprintln!("rebuild: audio capture stop: {e}");
+                }
+                cap = false;
+            }
+            if out {
+                if let Err(e) = hw.audio_out_stop() {
+                    eprintln!("rebuild: audio output stop: {e}");
+                }
+                out = false;
+            }
+            for e in std::mem::take(&mut g).teardown(hw) {
+                eprintln!("rebuild: teardown: {e}");
+            }
+            eprintln!("rebuild: torn down after {} ms", hw.now_ms() - began);
+            rebuilding_since = Some(began);
         }
         Ok(())
     })();

@@ -560,6 +560,7 @@ fn audio_and_stream_settings_go_to_the_media_thread_and_states_show_what_it_appl
             step: hdal::Step::VideoencRetune,
             code: -22,
         }),
+        at_start: false,
         restart_ms: 900,
     });
     d.tick(Duration::from_secs(1)).unwrap();
@@ -571,6 +572,42 @@ fn audio_and_stream_settings_go_to_the_media_thread_and_states_show_what_it_appl
     d.shutdown();
     let s = d.states().unwrap();
     assert_eq!(s["main_resolution"], "1920x1440", "persisted as what runs");
+}
+
+#[test]
+fn what_the_camera_fell_back_to_at_startup_is_shown_but_never_saved_over_the_settings() {
+    use cam::pipeline::{Tuned, Tuner};
+    let o = owner(None);
+    let media = Arc::clone(&o.media);
+    let mut d = device_with(FakeHw::new(1800), o);
+    let mut t = &*media;
+    t.report(Tuned::Main {
+        applied: cam::pipeline::MainStream::of(
+            &cam::pipeline::PipelineConfig::e1_zoom().streams[0],
+        ),
+        refused: Some(hdal::Error {
+            step: hdal::Step::VideoencRecv,
+            code: -110,
+        }),
+        at_start: true,
+        restart_ms: 900,
+    });
+    d.tick(Duration::from_secs(1)).unwrap();
+    let s = d.states().unwrap();
+    assert!(
+        s["settings"].contains("at startup, main stream"),
+        "{}",
+        s["settings"]
+    );
+    assert_eq!(
+        s["main_resolution"], "1920x1440",
+        "the state shows what runs"
+    );
+    // The stored settings are untouched: the next change asks for the user's own size again.
+    d.apply(&setting("main_bitrate", "2000")).unwrap();
+    let request = t.next().unwrap().main.unwrap();
+    assert_eq!(request.dim, hdal::Dim { w: 2592, h: 1944 });
+    assert_eq!(request.fps, 30);
 }
 
 #[test]
@@ -1654,4 +1691,54 @@ fn a_new_name_creates_a_preset_and_removing_it_takes_it_out_of_the_table() {
         owner_full(None, SharedDisk::default(), saved),
     );
     assert_eq!(d.preset_names().unwrap(), before);
+}
+
+#[test]
+fn a_rebuilt_graph_gets_the_orientation_and_picture_settings_again() {
+    use cam::pipeline::Tuner;
+    let isp = Arc::new(std::sync::Mutex::new(FakeIsp::new(0, 209)));
+    let owner = owner(Some("flip = true\n"));
+    let media = Arc::clone(&owner.media);
+    let mut d = Device::new(
+        Ptz::new(FakeBus::new(3000, 500)),
+        Lens::new(SharedIsp(isp.clone())),
+        Ir::new(FakeHw::new(1800)),
+        Os,
+        ZfTable {
+            lens: 1,
+            backlash: 0,
+            points: vec![
+                Point {
+                    zoom: 0,
+                    focus: 209,
+                },
+                Point {
+                    zoom: 1024,
+                    focus: 800,
+                },
+            ],
+        },
+        owner,
+    )
+    .unwrap();
+    // Item 44 is the sensor orientation.
+    let orientations = |isp: &Arc<std::sync::Mutex<FakeIsp>>| -> Vec<Vec<u32>> {
+        isp.lock()
+            .unwrap()
+            .sets()
+            .iter()
+            .filter(|s| s.item == 44)
+            .map(|s| s.words[..3].to_vec())
+            .collect()
+    };
+    let at_start = orientations(&isp);
+    assert_eq!(at_start.len(), 1);
+    isp.lock().unwrap().clear_sets();
+    d.tick(Duration::from_secs(1)).unwrap();
+    assert!(orientations(&isp).is_empty(), "nothing was rebuilt");
+    (&*media).graph_rebuilt();
+    d.tick(Duration::from_secs(2)).unwrap();
+    assert_eq!(orientations(&isp), at_start, "the same orientation, once");
+    d.tick(Duration::from_secs(3)).unwrap();
+    assert_eq!(orientations(&isp).len(), 1);
 }

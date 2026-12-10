@@ -86,7 +86,8 @@ From the library's disassembly (SHA-256 in the HDAL link manifest):
 H.265 is `codec_type` 2 with profile 1 (Main), `level_idc` 153 (30 times 5.1) and `entropy_mode` 2 [V]; H.264's
 CABAC value 1 is refused (`HD_VIDEOENC_CODING: when H265, entropy_mode(1) is not support`, `HD_RESULT -34`). The
 path config keeps `codec_type` H.264 for both, which the encoder accepted at 2592x1944 with either [V]. Slice split's
-`slice_row_num` counts 64-line coding tree units in H.265 (8 rows made 4 slices of 1944 lines [V]).
+`slice_row_num` counts 64-line coding tree units in H.265 (8 rows made 4 slices of 1944 lines [V]), and so does
+the gradual refresh `number`: 2 rows over 30 frames, and 1 over 31, refreshed all 1944 lines [V].
 
 Encoder parameters from the same table [D]: `OUT_VUI` 6 (`HD_H26XENC_VUI`; `cam` sets it on every H.264 path and
 the flags reach the SPS [V], although `venc/info` lists no rows for it), `OUT_SLICE_SPLIT` 10 (`HD_H26XENC_SLICE_SPLIT { enable, slice_row_num }`,
@@ -112,6 +113,22 @@ Rules the `hdal` adapters keep:
 
 These checks assume the pinned library and kernel honour their own success contracts; they cannot prove driver
 correctness or DMA coherency on failing hardware.
+
+## Encoder rate control and quality parameters
+
+`libhdal`'s encoder parameter table (ids and struct sizes in `hdal-sys/abi/libhdal-2.00-param-sizes.tsv`) holds more
+than the daemon's first use: `OUT_DEBLOCK` 7 (`HD_H26XENC_DEBLOCK`, 3 bytes: `dis_ilf_idc` 0 to 6, `alpha` and `beta` -12 to
+12), `OUT_ROW_RC` 13 (12 bytes), `OUT_AQ` 14 (72 bytes: enable, `i_str` and `p_str` 1 to 8, `max_delta_qp` 0 to 8,
+`min_delta_qp` -8 to 0, depth and a threshold table) and `OUT_RATE_CONTROL2` 28 (80 bytes). Ranges are the ones the
+library's own error messages state. Set and get both work on a running path; the daemon reads `OUT_AQ` and `OUT_ROW_RC`
+first and writes back what it does not set (the threshold table).
+
+`rc_mode` values: CBR 1, VBR 2, EVBR 4 (`venc/info` prints `CBR`, `VBR`, `EVBR` for what it took [V]). Value 3 is the fixed
+quantiser: with an H.265 path it makes `kdrv_h26x` dereference a null pointer in `kdrv_videoenc_set` (called from
+`MP_H265Enc_setInfo`), the oops kills the process holding the encoder and nothing recovers it short of a reboot [V]. It is
+never set. `RATE_CONTROL2` with CBR reads back exactly like the older `RATE_CONTROL` (id 8) the daemon used before, so
+the daemon uses version 2 for every mode. The driver starts with adaptive quantisation on (3, 3, 8, -8), row-level rate
+control on and deblocking 0, 0, 0 (`venc/info`).
 
 ## ISP payloads
 

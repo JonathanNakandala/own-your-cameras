@@ -723,3 +723,26 @@ fn failed_health_invalidation_is_reported_even_on_orderly_cancellation() {
             .contains("cannot remove health record")
     );
 }
+
+#[test]
+fn the_stale_sources_name_why_the_watchdog_stops_being_fed() {
+    let health = cam::runtime::LifecycleHealth::new();
+    let second = std::time::Duration::from_secs;
+    assert_eq!(
+        health.stale(second(1)),
+        cam::runtime::Progress::ALL.to_vec()
+    );
+    for source in cam::runtime::Progress::ALL {
+        health.beat(source, second(100));
+    }
+    assert!(health.stale(second(104)).is_empty());
+    // Six seconds on, only the five-second budgets have run out.
+    assert_eq!(
+        health.stale(second(106)),
+        [
+            cam::runtime::Progress::MainEncoder,
+            cam::runtime::Progress::SubEncoder,
+            cam::runtime::Progress::Rtsp,
+        ]
+    );
+}

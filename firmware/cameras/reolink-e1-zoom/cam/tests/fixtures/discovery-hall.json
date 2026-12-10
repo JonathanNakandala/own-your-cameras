@@ -214,6 +214,11 @@
       "topic": "homeassistant/number/cam_hall/af_climb_drop/config"
     },
     {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_profile/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Main stream Main profile\",\"options\":[\"Custom\",\"30 fps VBR\",\"Detail 15 fps CBR\",\"Low bandwidth\",\"HDR 15 fps\",\"HDR low noise 10 fps\"],\"retain\":false,\"state_topic\":\"camera/hall/main_profile/state\",\"unique_id\":\"cam_hall_main_profile\"}",
+      "retain": true,
+      "topic": "homeassistant/select/cam_hall/main_profile/config"
+    },
+    {
       "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_bitrate/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":8192,\"min\":256,\"mode\":\"slider\",\"name\":\"Main stream Main bitrate\",\"retain\":false,\"state_topic\":\"camera/hall/main_bitrate/state\",\"step\":1,\"unique_id\":\"cam_hall_main_bitrate\",\"unit_of_measurement\":\"kbps\"}",
       "retain": true,
       "topic": "homeassistant/number/cam_hall/main_bitrate/config"
@@ -244,9 +249,114 @@
       "topic": "homeassistant/switch/cam_hall/main_slice_split/config"
     },
     {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_rate_mode/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Main stream Main rate control\",\"options\":[\"CBR\",\"VBR\",\"EVBR\"],\"retain\":false,\"state_topic\":\"camera/hall/main_rate_mode/state\",\"unique_id\":\"cam_hall_main_rate_mode\"}",
+      "retain": true,
+      "topic": "homeassistant/select/cam_hall/main_rate_mode/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_qp_min/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":51,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main quantiser minimum\",\"retain\":false,\"state_topic\":\"camera/hall/main_qp_min/state\",\"step\":1,\"unique_id\":\"cam_hall_main_qp_min\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_qp_min/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_qp_max/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":51,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main quantiser maximum\",\"retain\":false,\"state_topic\":\"camera/hall/main_qp_max/state\",\"step\":1,\"unique_id\":\"cam_hall_main_qp_max\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_qp_max/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_static_time/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":20,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main still-picture hold\",\"retain\":false,\"state_topic\":\"camera/hall/main_static_time/state\",\"step\":1,\"unique_id\":\"cam_hall_main_static_time\",\"unit_of_measurement\":\"s\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_static_time/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_ip_weight/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":100,\"min\":-100,\"mode\":\"slider\",\"name\":\"Main stream Main key frame weight\",\"retain\":false,\"state_topic\":\"camera/hall/main_ip_weight/state\",\"step\":1,\"unique_id\":\"cam_hall_main_ip_weight\",\"unit_of_measurement\":\"%\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_ip_weight/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_motion_aq/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":15,\"min\":-15,\"mode\":\"slider\",\"name\":\"Main stream Main motion quantiser shift\",\"retain\":false,\"state_topic\":\"camera/hall/main_motion_aq/state\",\"step\":1,\"unique_id\":\"cam_hall_main_motion_aq\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_motion_aq/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_vbr_change/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":100,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main VBR follow speed\",\"retain\":false,\"state_topic\":\"camera/hall/main_vbr_change/state\",\"step\":1,\"unique_id\":\"cam_hall_main_vbr_change\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_vbr_change/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_still_frames/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":4096,\"min\":1,\"mode\":\"slider\",\"name\":\"Main stream Main EVBR still frames\",\"retain\":false,\"state_topic\":\"camera/hall/main_still_frames/state\",\"step\":1,\"unique_id\":\"cam_hall_main_still_frames\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_still_frames/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_motion_ratio/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":100,\"min\":1,\"mode\":\"slider\",\"name\":\"Main stream Main EVBR motion threshold\",\"retain\":false,\"state_topic\":\"camera/hall/main_motion_ratio/state\",\"step\":1,\"unique_id\":\"cam_hall_main_motion_ratio\",\"unit_of_measurement\":\"%\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_motion_ratio/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_still_qp/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":51,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main EVBR still quantiser\",\"retain\":false,\"state_topic\":\"camera/hall/main_still_qp/state\",\"step\":1,\"unique_id\":\"cam_hall_main_still_qp\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_still_qp/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_aq/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Main stream Main adaptive quantisation\",\"payload_off\":\"OFF\",\"payload_on\":\"ON\",\"retain\":false,\"state_topic\":\"camera/hall/main_aq/state\",\"unique_id\":\"cam_hall_main_aq\"}",
+      "retain": true,
+      "topic": "homeassistant/switch/cam_hall/main_aq/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_aq_strength/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":8,\"min\":1,\"mode\":\"slider\",\"name\":\"Main stream Main adaptive quantisation strength\",\"retain\":false,\"state_topic\":\"camera/hall/main_aq_strength/state\",\"step\":1,\"unique_id\":\"cam_hall_main_aq_strength\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_aq_strength/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_aq_range/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":8,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main adaptive quantisation range\",\"retain\":false,\"state_topic\":\"camera/hall/main_aq_range/state\",\"step\":1,\"unique_id\":\"cam_hall_main_aq_range\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_aq_range/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_row_rc/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Main stream Main row rate control\",\"payload_off\":\"OFF\",\"payload_on\":\"ON\",\"retain\":false,\"state_topic\":\"camera/hall/main_row_rc/state\",\"unique_id\":\"cam_hall_main_row_rc\"}",
+      "retain": true,
+      "topic": "homeassistant/switch/cam_hall/main_row_rc/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_deblock_idc/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":6,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main deblocking filter\",\"retain\":false,\"state_topic\":\"camera/hall/main_deblock_idc/state\",\"step\":1,\"unique_id\":\"cam_hall_main_deblock_idc\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_deblock_idc/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_deblock_alpha/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":12,\"min\":-12,\"mode\":\"slider\",\"name\":\"Main stream Main deblocking alpha\",\"retain\":false,\"state_topic\":\"camera/hall/main_deblock_alpha/state\",\"step\":1,\"unique_id\":\"cam_hall_main_deblock_alpha\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_deblock_alpha/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_deblock_beta/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":12,\"min\":-12,\"mode\":\"slider\",\"name\":\"Main stream Main deblocking beta\",\"retain\":false,\"state_topic\":\"camera/hall/main_deblock_beta/state\",\"step\":1,\"unique_id\":\"cam_hall_main_deblock_beta\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_deblock_beta/config"
+    },
+    {
       "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/isp_3dnr/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Picture 3D noise reduction\",\"payload_off\":\"OFF\",\"payload_on\":\"ON\",\"retain\":false,\"state_topic\":\"camera/hall/isp_3dnr/state\",\"unique_id\":\"cam_hall_isp_3dnr\"}",
       "retain": true,
       "topic": "homeassistant/switch/cam_hall/isp_3dnr/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_hdr/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Picture HDR\",\"payload_off\":\"OFF\",\"payload_on\":\"ON\",\"retain\":false,\"state_topic\":\"camera/hall/main_hdr/state\",\"unique_id\":\"cam_hall_main_hdr\"}",
+      "retain": true,
+      "topic": "homeassistant/switch/cam_hall/main_hdr/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_direct/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Picture Direct capture\",\"payload_off\":\"OFF\",\"payload_on\":\"ON\",\"retain\":false,\"state_topic\":\"camera/hall/main_direct/state\",\"unique_id\":\"cam_hall_main_direct\"}",
+      "retain": true,
+      "topic": "homeassistant/switch/cam_hall/main_direct/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/sub_codec/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Picture Sub codec\",\"options\":[\"H.264\",\"H.265\"],\"retain\":false,\"state_topic\":\"camera/hall/sub_codec/state\",\"unique_id\":\"cam_hall_sub_codec\"}",
+      "retain": true,
+      "topic": "homeassistant/select/cam_hall/sub_codec/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/sub_rate_mode/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Picture Sub rate control\",\"options\":[\"CBR\",\"VBR\"],\"retain\":false,\"state_topic\":\"camera/hall/sub_rate_mode/state\",\"unique_id\":\"cam_hall_sub_rate_mode\"}",
+      "retain": true,
+      "topic": "homeassistant/select/cam_hall/sub_rate_mode/config"
     },
     {
       "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/isp_brightness/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":200,\"min\":0,\"mode\":\"slider\",\"name\":\"Picture Brightness\",\"retain\":false,\"state_topic\":\"camera/hall/isp_brightness/state\",\"step\":1,\"unique_id\":\"cam_hall_isp_brightness\"}",
@@ -566,6 +676,11 @@
       "topic": "homeassistant/number/cam_hall/af_climb_drop/config"
     },
     {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_profile/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Main stream Main profile\",\"options\":[\"Custom\",\"30 fps VBR\",\"Detail 15 fps CBR\",\"Low bandwidth\",\"HDR 15 fps\",\"HDR low noise 10 fps\"],\"retain\":false,\"state_topic\":\"camera/hall/main_profile/state\",\"unique_id\":\"cam_hall_main_profile\"}",
+      "retain": true,
+      "topic": "homeassistant/select/cam_hall/main_profile/config"
+    },
+    {
       "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_bitrate/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":8192,\"min\":256,\"mode\":\"slider\",\"name\":\"Main stream Main bitrate\",\"retain\":false,\"state_topic\":\"camera/hall/main_bitrate/state\",\"step\":1,\"unique_id\":\"cam_hall_main_bitrate\",\"unit_of_measurement\":\"kbps\"}",
       "retain": true,
       "topic": "homeassistant/number/cam_hall/main_bitrate/config"
@@ -596,9 +711,114 @@
       "topic": "homeassistant/switch/cam_hall/main_slice_split/config"
     },
     {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_rate_mode/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Main stream Main rate control\",\"options\":[\"CBR\",\"VBR\",\"EVBR\"],\"retain\":false,\"state_topic\":\"camera/hall/main_rate_mode/state\",\"unique_id\":\"cam_hall_main_rate_mode\"}",
+      "retain": true,
+      "topic": "homeassistant/select/cam_hall/main_rate_mode/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_qp_min/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":51,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main quantiser minimum\",\"retain\":false,\"state_topic\":\"camera/hall/main_qp_min/state\",\"step\":1,\"unique_id\":\"cam_hall_main_qp_min\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_qp_min/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_qp_max/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":51,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main quantiser maximum\",\"retain\":false,\"state_topic\":\"camera/hall/main_qp_max/state\",\"step\":1,\"unique_id\":\"cam_hall_main_qp_max\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_qp_max/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_static_time/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":20,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main still-picture hold\",\"retain\":false,\"state_topic\":\"camera/hall/main_static_time/state\",\"step\":1,\"unique_id\":\"cam_hall_main_static_time\",\"unit_of_measurement\":\"s\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_static_time/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_ip_weight/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":100,\"min\":-100,\"mode\":\"slider\",\"name\":\"Main stream Main key frame weight\",\"retain\":false,\"state_topic\":\"camera/hall/main_ip_weight/state\",\"step\":1,\"unique_id\":\"cam_hall_main_ip_weight\",\"unit_of_measurement\":\"%\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_ip_weight/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_motion_aq/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":15,\"min\":-15,\"mode\":\"slider\",\"name\":\"Main stream Main motion quantiser shift\",\"retain\":false,\"state_topic\":\"camera/hall/main_motion_aq/state\",\"step\":1,\"unique_id\":\"cam_hall_main_motion_aq\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_motion_aq/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_vbr_change/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":100,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main VBR follow speed\",\"retain\":false,\"state_topic\":\"camera/hall/main_vbr_change/state\",\"step\":1,\"unique_id\":\"cam_hall_main_vbr_change\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_vbr_change/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_still_frames/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":4096,\"min\":1,\"mode\":\"slider\",\"name\":\"Main stream Main EVBR still frames\",\"retain\":false,\"state_topic\":\"camera/hall/main_still_frames/state\",\"step\":1,\"unique_id\":\"cam_hall_main_still_frames\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_still_frames/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_motion_ratio/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":100,\"min\":1,\"mode\":\"slider\",\"name\":\"Main stream Main EVBR motion threshold\",\"retain\":false,\"state_topic\":\"camera/hall/main_motion_ratio/state\",\"step\":1,\"unique_id\":\"cam_hall_main_motion_ratio\",\"unit_of_measurement\":\"%\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_motion_ratio/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_still_qp/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":51,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main EVBR still quantiser\",\"retain\":false,\"state_topic\":\"camera/hall/main_still_qp/state\",\"step\":1,\"unique_id\":\"cam_hall_main_still_qp\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_still_qp/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_aq/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Main stream Main adaptive quantisation\",\"payload_off\":\"OFF\",\"payload_on\":\"ON\",\"retain\":false,\"state_topic\":\"camera/hall/main_aq/state\",\"unique_id\":\"cam_hall_main_aq\"}",
+      "retain": true,
+      "topic": "homeassistant/switch/cam_hall/main_aq/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_aq_strength/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":8,\"min\":1,\"mode\":\"slider\",\"name\":\"Main stream Main adaptive quantisation strength\",\"retain\":false,\"state_topic\":\"camera/hall/main_aq_strength/state\",\"step\":1,\"unique_id\":\"cam_hall_main_aq_strength\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_aq_strength/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_aq_range/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":8,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main adaptive quantisation range\",\"retain\":false,\"state_topic\":\"camera/hall/main_aq_range/state\",\"step\":1,\"unique_id\":\"cam_hall_main_aq_range\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_aq_range/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_row_rc/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Main stream Main row rate control\",\"payload_off\":\"OFF\",\"payload_on\":\"ON\",\"retain\":false,\"state_topic\":\"camera/hall/main_row_rc/state\",\"unique_id\":\"cam_hall_main_row_rc\"}",
+      "retain": true,
+      "topic": "homeassistant/switch/cam_hall/main_row_rc/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_deblock_idc/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":6,\"min\":0,\"mode\":\"slider\",\"name\":\"Main stream Main deblocking filter\",\"retain\":false,\"state_topic\":\"camera/hall/main_deblock_idc/state\",\"step\":1,\"unique_id\":\"cam_hall_main_deblock_idc\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_deblock_idc/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_deblock_alpha/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":12,\"min\":-12,\"mode\":\"slider\",\"name\":\"Main stream Main deblocking alpha\",\"retain\":false,\"state_topic\":\"camera/hall/main_deblock_alpha/state\",\"step\":1,\"unique_id\":\"cam_hall_main_deblock_alpha\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_deblock_alpha/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_deblock_beta/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":12,\"min\":-12,\"mode\":\"slider\",\"name\":\"Main stream Main deblocking beta\",\"retain\":false,\"state_topic\":\"camera/hall/main_deblock_beta/state\",\"step\":1,\"unique_id\":\"cam_hall_main_deblock_beta\"}",
+      "retain": true,
+      "topic": "homeassistant/number/cam_hall/main_deblock_beta/config"
+    },
+    {
       "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/isp_3dnr/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Picture 3D noise reduction\",\"payload_off\":\"OFF\",\"payload_on\":\"ON\",\"retain\":false,\"state_topic\":\"camera/hall/isp_3dnr/state\",\"unique_id\":\"cam_hall_isp_3dnr\"}",
       "retain": true,
       "topic": "homeassistant/switch/cam_hall/isp_3dnr/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_hdr/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Picture HDR\",\"payload_off\":\"OFF\",\"payload_on\":\"ON\",\"retain\":false,\"state_topic\":\"camera/hall/main_hdr/state\",\"unique_id\":\"cam_hall_main_hdr\"}",
+      "retain": true,
+      "topic": "homeassistant/switch/cam_hall/main_hdr/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/main_direct/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Picture Direct capture\",\"payload_off\":\"OFF\",\"payload_on\":\"ON\",\"retain\":false,\"state_topic\":\"camera/hall/main_direct/state\",\"unique_id\":\"cam_hall_main_direct\"}",
+      "retain": true,
+      "topic": "homeassistant/switch/cam_hall/main_direct/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/sub_codec/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Picture Sub codec\",\"options\":[\"H.264\",\"H.265\"],\"retain\":false,\"state_topic\":\"camera/hall/sub_codec/state\",\"unique_id\":\"cam_hall_sub_codec\"}",
+      "retain": true,
+      "topic": "homeassistant/select/cam_hall/sub_codec/config"
+    },
+    {
+      "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/sub_rate_mode/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"name\":\"Picture Sub rate control\",\"options\":[\"CBR\",\"VBR\"],\"retain\":false,\"state_topic\":\"camera/hall/sub_rate_mode/state\",\"unique_id\":\"cam_hall_sub_rate_mode\"}",
+      "retain": true,
+      "topic": "homeassistant/select/cam_hall/sub_rate_mode/config"
     },
     {
       "payload": "{\"availability_topic\":\"camera/hall/availability\",\"command_topic\":\"camera/hall/isp_brightness/set\",\"device\":{\"identifiers\":[\"cam_hall\"],\"manufacturer\":\"Reolink\",\"model\":\"E1 Zoom (cam)\",\"name\":\"Hall camera\"},\"entity_category\":\"config\",\"max\":200,\"min\":0,\"mode\":\"slider\",\"name\":\"Picture Brightness\",\"retain\":false,\"state_topic\":\"camera/hall/isp_brightness/state\",\"step\":1,\"unique_id\":\"cam_hall_isp_brightness\"}",

@@ -25,9 +25,24 @@ per boot, so removing the flag takes effect on the **next** boot, never in the r
 ## A 3D noise reduction start that never proved healthy
 
 `/mnt/para/cam-3dnr.trial` exists from the moment a start with `isp_3dnr` on builds its graph until both streams
-have delivered for 180 s. While it exists the next start runs the plain graph (the failed attempt costs one
-reset, never the three counted starts that select the vendor stack). Remove it by turning `isp_3dnr` off and
-rebooting, or `rm /mnt/para/cam-3dnr.trial` over SSH. Details: [settings.md](settings.md#3d-noise-reduction-isp_3dnr).
+have delivered for 180 s, and holds the number of such starts that did not. After two, the next start runs the
+plain graph (so the failures cost two resets, never the three counted starts that select the vendor stack), and once
+that one has run healthy the following start tries again. `rm /mnt/para/cam-3dnr.trial` over SSH forgets the count.
+Details: [settings.md](settings.md#3d-noise-reduction-isp_3dnr).
+
+## What the last starts recorded
+
+The daemon's log is in RAM, so a reset erases it. `/mnt/para/cam-crash.log` survives, and is readable from either
+firmware:
+
+```sh
+ssh root@CAMERA_IP cat /mnt/para/cam-crash.log
+```
+
+Each production start writes a line with the graph it chose and the main stream it asked for, and a second one once
+it has been healthy for 180 s. A failure adds the reason, which progress sources had gone silent, and the last log
+lines. A start with its first line and nothing more was cut off from outside: a power cut, a reboot, or a hang that
+stopped the daemon from writing at all. Times are right only after NTP has answered. The file keeps the newest 24 KiB.
 
 ## Three failed starts
 
